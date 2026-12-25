@@ -65,9 +65,10 @@ func testOutputLatenciesOmittedWhenNil() throws {
                              "outputLatencies"], "只多 outputLatencies")
 }
 
-// §4.36.9、§6 第 127 條：SwitchReason 恰為六個，outputDeviceChange 在最後。
+// §4.36.9、§6 第 127 條；recorder-fixes C-4.1.5：SwitchReason 恰為七個，sleep 在最後。
 func testSwitchReasonCases() throws {
-    mrtEqual(SwitchReason.allCases, [.first, .periodic, .formatChange, .writerFailure, .resume, .outputDeviceChange],
-             "SwitchReason 恰為六個")
+    mrtEqual(SwitchReason.allCases, [.first, .periodic, .formatChange, .writerFailure, .resume, .outputDeviceChange, .sleep],
+             "SwitchReason 恰為七個")
     mrtEqual(SwitchReason.outputDeviceChange.rawValue, "outputDeviceChange", "rawValue")
+    mrtEqual(SwitchReason.sleep.rawValue, "sleep", "rawValue")
 }

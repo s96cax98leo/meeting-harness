@@ -1,0 +1,464 @@
+// recorder-fixes 的 capture 子計劃（specs/recorder-fixes/sub/capture/spec.md §4；條號 C-4.x.y）：
+// 睡眠換段、聲音時間戳補正、無聲告警與解除、音訊檢查重試、有聲音的視窗排前面。
+// 時間單位為秒；app、路徑、時刻都是範例值。
+import CoreMedia
+import Foundation
+
+let mrtRFCaptureTests: [MRTCase] = [
+    ("testRFSleepClock", testRFSleepClock),
+    ("testRFSchedulerWake", testRFSchedulerWake),
+    ("testRFSchedulerWakePriority", testRFSchedulerWakePriority),
+    ("testRFSchedulerWakeMergeAndPause", testRFSchedulerWakeMergeAndPause),
+    ("testRFSchedulerWakeClearedByOtherSwitch", testRFSchedulerWakeClearedByOtherSwitch),
+    ("testRFAudioLagBehind", testRFAudioLagBehind),
+    ("testRFAudioLagRecovers", testRFAudioLagRecovers),
+    ("testRFRetimedAudioSample", testRFRetimedAudioSample),
+    ("testRFSleepNotificationText", testRFSleepNotificationText),
+    ("testRFSleepLedger", testRFSleepLedger),
+    ("testRFSleepEventKeys", testRFSleepEventKeys),
+    ("testRFSilenceConstant", testRFSilenceConstant),
+    ("testRFSilence179And180", testRFSilence179And180),
+    ("testRFSilenceFromStart", testRFSilenceFromStart),
+    ("testRFSilenceIntermittent", testRFSilenceIntermittent),
+    ("testRFSilenceMessage", testRFSilenceMessage),
+    ("testRFSilenceClearedAndAgain", testRFSilenceClearedAndAgain),
+    ("testRFSilenceResetKeepsActive", testRFSilenceResetKeepsActive),
+    ("testRFClearingAndActiveAlerts", testRFClearingAndActiveAlerts),
+    ("testRFWarningKeys", testRFWarningKeys),
+    ("testRFProbeRetryDelay", testRFProbeRetryDelay),
+    ("testRFAudibleFirst", testRFAudibleFirst),
+    ("testRFAudibleFallback", testRFAudibleFallback),
+    ("testRFAudibleBundleIDs", testRFAudibleBundleIDs),
+    ("testRFOutermostAppPath", testRFOutermostAppPath),
+]
+
+// MARK: - B1 睡眠後換段
+
+// C-4.1.1
+func testRFSleepClock() throws {
+    mrtEqual(sleepMinSeconds, 0.5, "sleepMinSeconds")
+    var c = SleepClock()
+    mrtEqual(c.observe(host: 100, continuous: 150), nil, "第一次呼叫")
+    mrtEqual(c.observe(host: 110, continuous: 160), nil, "差不變")
+    mrtNear(c.observe(host: 111, continuous: 183), 22.0, tol: 1e-6, "差多了 22 秒")
+    mrtEqual(c.observe(host: 112, continuous: 184), nil, "同一次睡眠只回一次")
+    mrtEqual(c.observe(host: 113, continuous: 185.4), nil, "只增加 0.4 秒")
+
+    var d = SleepClock()
+    _ = d.observe(host: 100, continuous: 100)
+    mrtNear(d.observe(host: 101, continuous: 101.5), 0.5, tol: 1e-9, "恰 0.5 秒算睡眠")
+    mrtNear(d.observe(host: 102, continuous: 112.5), 10.0, tol: 1e-9, "再睡一次只回這次增加的")
+}
+
+/// 第 1 段從 0 秒開始、三路都有內容的排程器。
+func mrtRFScheduler() -> SegmentScheduler {
+    var s = SegmentScheduler(segmentSeconds: 60)
+    _ = s.handle(mrtS(.video, 0.0, 0.0))
+    _ = s.handle(mrtS(.system, 0.0, 0.02))
+    _ = s.handle(mrtS(.mic, 0.0, 0.02))
+    return s
+}
+
+func mrtRFOpens(_ actions: [SchedulerAction]) -> [SchedulerAction] {
+    actions.filter { if case .open = $0 { return true } else { return false } }
+}
+
+// C-4.1.2
+func testRFSchedulerWake() throws {
+    var s = mrtRFScheduler()
+    mrtEqual(s.wakePoint, nil, "沒睡過")
+    mrtEqual(s.handle(.wake(at: 30)), [], ".wake 本身不產生動作")
+    mrtEqual(s.wakePoint, 30, "記住 D")
+    mrtEqual(s.handle(mrtS(.system, 29.90, 29.92)), [.write(segment: 1, track: .system)], "start < D 照舊寫進目前段")
+    mrtEqual(s.handle(mrtS(.mic, 29.99, 30.01)), [.write(segment: 1, track: .mic)], "start < D（跨過 D）也不換段")
+    mrtEqual(s.wakePoint, 30, "還沒換段，D 仍在")
+    mrtEqual(s.handle(mrtS(.video, 30.5, 30.5)),
+             [.open(segment: 2, reason: .sleep, boundary: 30.5), .write(segment: 2, track: .video)],
+             "第一個 start ≥ D 的 sample 開新段，邊界＝它的 start")
+    mrtEqual(s.prev, 1, "舊段轉成 prev")
+    mrtEqual(s.wakePoint, nil, "換段後清掉 D")
+    mrtEqual(mrtRFOpens(s.handle(mrtS(.system, 30.6, 30.62))), [], "同一次睡眠只換一次段")
+
+    var e = mrtRFScheduler()
+    _ = e.handle(.wake(at: 30))
+    mrtEqual(mrtRFOpens(e.handle(mrtS(.system, 30, 30.02))), [.open(segment: 2, reason: .sleep, boundary: 30)], "start 恰等於 D")
+}
+
+// C-4.1.3
+func testRFSchedulerWakePriority() throws {
+    var p = mrtRFScheduler()
+    _ = p.handle(.wake(at: 50))
+    mrtEqual(mrtRFOpens(p.handle(mrtS(.video, 61, 61))), [.open(segment: 2, reason: .sleep, boundary: 61)],
+             "同時符合定期換段：只開一段、原因 sleep")
+    mrtEqual(mrtRFOpens(p.handle(mrtS(.video, 120.5, 120.5))), [], "下一個定期邊界不是 120")
+    mrtEqual(mrtRFOpens(p.handle(mrtS(.video, 121, 121))), [.open(segment: 3, reason: .periodic, boundary: 121)],
+             "下一個定期邊界＝新段起點＋60")
+
+    var f = mrtRFScheduler()
+    _ = f.handle(.wake(at: 30))
+    mrtEqual(mrtRFOpens(f.handle(mrtS(.mic, 31, 31.02, formatChanged: true))), [.open(segment: 2, reason: .sleep, boundary: 31)],
+             "同時符合格式變更：只開一段、原因 sleep")
+    mrtEqual(mrtRFOpens(f.handle(mrtS(.mic, 31.02, 31.04))), [], "不再因格式變更多換一段")
+}
+
+// C-4.1.4
+func testRFSchedulerWakeMergeAndPause() throws {
+    var s = mrtRFScheduler()
+    _ = s.handle(.wake(at: 30))
+    mrtEqual(s.handle(.wake(at: 35)), [], "第二個 .wake 不產生動作")
+    mrtEqual(s.wakePoint, 35, "以較晚的 D 為準")
+    mrtEqual(s.handle(mrtS(.system, 32, 32.02)), [.write(segment: 1, track: .system)], "早於較晚的 D，不換段")
+    mrtEqual(mrtRFOpens(s.handle(mrtS(.system, 35.5, 35.52))), [.open(segment: 2, reason: .sleep, boundary: 35.5)])
+    mrtEqual(mrtRFOpens(s.handle(mrtS(.system, 36, 36.02))), [], "兩次睡眠只換一次段")
+
+    var p = mrtRFScheduler()
+    _ = p.handle(mrtS(.system, 20, 20.02))
+    _ = p.handle(.pause)
+    mrtEqual(p.handle(.wake(at: 30)), [], "暫停中")
+    mrtEqual(p.wakePoint, nil, "暫停中不記 D")
+    _ = p.handle(.resume)
+    mrtEqual(p.handle(.wake(at: 40)), [], "等待繼續")
+    mrtEqual(p.wakePoint, nil, "等待繼續時不記 D")
+    mrtEqual(mrtRFOpens(p.handle(mrtS(.system, 41, 41.02))), [.open(segment: 2, reason: .resume, boundary: 41)], "由繼續開新段")
+    mrtEqual(mrtRFOpens(p.handle(mrtS(.system, 41.02, 41.04))), [], "不因睡眠多換一段")
+
+    var t = mrtRFScheduler()
+    _ = t.handle(.stop)
+    mrtEqual(t.handle(.wake(at: 30)), [], "已停止")
+    mrtEqual(t.wakePoint, nil, "已停止時不記 D")
+}
+
+// C-4.1.20
+func testRFSchedulerWakeClearedByOtherSwitch() throws {
+    var w = mrtRFScheduler()
+    _ = w.handle(.wake(at: 30))
+    _ = w.handle(.writerFailed(segment: 1))
+    mrtEqual(mrtRFOpens(w.handle(mrtS(.video, 31, 31))), [.open(segment: 2, reason: .writerFailure, boundary: 31)],
+             "原因維持 writerFailure")
+    mrtEqual(w.wakePoint, nil, "writerFailure 開的新段清掉 D")
+    mrtEqual(mrtRFOpens(w.handle(mrtS(.video, 32, 32))), [], "不因同一次睡眠多換一段")
+
+    var r = mrtRFScheduler()
+    _ = r.handle(mrtS(.system, 20, 20.02))
+    _ = r.handle(.wake(at: 30))
+    _ = r.handle(.pause)
+    _ = r.handle(.resume)
+    mrtEqual(mrtRFOpens(r.handle(mrtS(.video, 40, 40))), [.open(segment: 2, reason: .resume, boundary: 40)], "原因維持 resume")
+    mrtEqual(r.wakePoint, nil, "resume 開的新段清掉 D")
+    mrtEqual(mrtRFOpens(r.handle(mrtS(.video, 41, 41))), [], "不因同一次睡眠多換一段")
+}
+
+// C-4.1.6
+func testRFAudioLagBehind() throws {
+    mrtEqual(audioLagThresholdSeconds, 1.0, "audioLagThresholdSeconds")
+    var c = AudioLagCorrector()
+    mrtNear(c.offset(.system, end: 99.90, arrival: 99.95), 0, tol: 1e-9, "睡前")
+    mrtNear(c.offset(.mic, end: 99.85, arrival: 99.95), 0, tol: 1e-9, "睡前")
+    c.wake(at: 100)
+    mrtNear(c.offset(.system, end: 89.00, arrival: 100.05), 11.0, tol: 0.01, "arrival − end＝11.05，扣掉睡前延遲 0.05")
+    mrtNear(c.offset(.mic, end: 84.00, arrival: 100.10), 16.0, tol: 0.01, "麥克風各自計算（睡前延遲 0.10）")
+    mrtNear(c.offset(.system, end: 89.02, arrival: 100.07), 11.0, tol: 0.01, "持續套用")
+    mrtNear(c.offset(.mic, end: 84.02, arrival: 100.12), 16.0, tol: 0.01, "持續套用")
+
+    var small = AudioLagCorrector()
+    _ = small.offset(.system, end: 99.90, arrival: 99.95)
+    small.wake(at: 100)
+    mrtNear(small.offset(.system, end: 99.20, arrival: 100.05), 0, tol: 1e-9, "落後 0.8 秒不補正")
+
+    var never = AudioLagCorrector()
+    _ = never.offset(.system, end: 99.90, arrival: 99.95)
+    mrtNear(never.offset(.system, end: 89.00, arrival: 100.05), 0, tol: 1e-9, "沒有睡過一律 0")
+}
+
+// C-4.1.7
+func testRFAudioLagRecovers() throws {
+    var a = AudioLagCorrector()
+    _ = a.offset(.system, end: 99.90, arrival: 99.95)
+    a.wake(at: 100)
+    mrtNear(a.offset(.system, end: 111.00, arrival: 111.05), 0, tol: 1e-9, "情況 a：晚到但時間戳正確")
+
+    var b = AudioLagCorrector()
+    _ = b.offset(.system, end: 99.90, arrival: 99.95)
+    b.wake(at: 100)
+    mrtNear(b.offset(.system, end: 89.00, arrival: 100.05), 11.0, tol: 0.01, "前提：已補正 11 秒")
+    mrtNear(b.offset(.system, end: 90.00, arrival: 100.70), 11.0, tol: 0.01, "補正後只超前 0.3 秒，仍套用")
+    mrtNear(b.offset(.system, end: 101.00, arrival: 101.05), 0, tol: 1e-9, "時間戳自己恢復（補正後超前 ≥ 0.5 秒）")
+    mrtNear(b.offset(.system, end: 101.02, arrival: 101.07), 0, tol: 1e-9, "恢復後維持 0")
+}
+
+// C-4.1.8
+func testRFRetimedAudioSample() throws {
+    let cases: [(String, CMSampleBuffer?)] = [
+        ("Float32 非交錯 雙聲道 48 kHz", mrtMakeAudioBuffer(sampleRate: 48000, channels: 2, interleaved: false, kind: .float32,
+                                                       frames: 480) { f, _ in 0.5 * sin(2 * Double.pi * 1000 * Double(f) / 48000) }),
+        ("Int16 交錯 單聲道 16 kHz", mrtMakeAudioBuffer(sampleRate: 16000, channels: 1, interleaved: true, kind: .int16,
+                                                   frames: 160) { f, _ in 0.5 * sin(2 * Double.pi * 440 * Double(f) / 16000) }),
+    ]
+    for (name, made) in cases {
+        guard let orig = made else { mrtFail("\(name)：前提：自建緩衝失敗", file: #fileID, line: #line); continue }
+        let before = CMSampleBufferGetPresentationTimeStamp(orig).seconds
+        let bytes = mrtR2Bytes(orig)
+        mrtExpect(bytes.contains { $0 != 0 }, "\(name)：前提：有非 0 資料")
+        guard let moved = retimedAudioSample(orig, by: 11) else { mrtFail("\(name)：應回非 nil", file: #fileID, line: #line); continue }
+        mrtNear(CMSampleBufferGetPresentationTimeStamp(moved).seconds, before + 11, tol: 1e-6, "\(name)：PTS 晚 11 秒")
+        mrtEqual(CMSampleBufferGetNumSamples(moved), CMSampleBufferGetNumSamples(orig), "\(name)：frame 數相同")
+        mrtEqual(CMSampleBufferGetDuration(moved), CMSampleBufferGetDuration(orig), "\(name)：總長相同")
+        var tm = CMSampleTimingInfo(), to = CMSampleTimingInfo()
+        mrtEqual(CMSampleBufferGetSampleTimingInfo(moved, at: 0, timingInfoOut: &tm), noErr, "\(name)：讀得到 timing")
+        mrtEqual(CMSampleBufferGetSampleTimingInfo(orig, at: 0, timingInfoOut: &to), noErr, "\(name)：讀得到 timing")
+        mrtEqual(tm.duration, to.duration, "\(name)：每個 sample 的 duration 相同")
+        if let fm = CMSampleBufferGetFormatDescription(moved), let fo = CMSampleBufferGetFormatDescription(orig) {
+            mrtExpect(CMFormatDescriptionEqual(fm, otherFormatDescription: fo), "\(name)：格式相同")
+        } else {
+            mrtFail("\(name)：缺 format description", file: #fileID, line: #line)
+        }
+        mrtEqual(mrtR2Bytes(moved), bytes, "\(name)：資料內容相同")
+        mrtNear(CMSampleBufferGetPresentationTimeStamp(orig).seconds, before, tol: 1e-9, "\(name)：原緩衝不變")
+    }
+}
+
+// C-4.1.10、C-4.1.19
+func testRFSleepNotificationText() throws {
+    let resumed = sleepNotificationText(seconds: 22, resumed: true)
+    mrtEqual(resumed.title, "錄音中間少了一段")
+    mrtEqual(resumed.body, "電腦睡眠約 22 秒，這段時間沒有錄到；醒來後已換新段繼續錄。")
+    let stopped = sleepNotificationText(seconds: 22, resumed: false)
+    mrtEqual(stopped.title, "錄音中間少了一段")
+    mrtEqual(stopped.body, "電腦睡眠約 22 秒，這段時間沒有錄到；醒來後到停止前也沒有新的內容。")
+}
+
+// C-4.1.10、C-4.1.19
+func testRFSleepLedger() throws {
+    let w1 = "2026-12-26T10:00:00+08:00", w2 = "2026-12-26T10:05:00+08:00"
+    var l = SleepLedger()
+    mrtEqual(l.take(segmentStartedAt: 10), nil, "沒睡過就沒有紀錄")
+    mrtEqual(l.takeAtStop(), nil, "沒睡過就沒有紀錄")
+
+    l.add(at: 100, seconds: 22, wallClock: w1)
+    mrtEqual(l.take(segmentStartedAt: 99.5), nil, "段起點 < D 不算")
+    mrtEqual(l.take(segmentStartedAt: 100.25), SleepEvent(t: 100, sleepSeconds: 22, wallClock: w1, segmentStartedAt: 100.25),
+             "段起點 ≥ D，而且前一次沒回不會清空")
+    mrtEqual(l.take(segmentStartedAt: 160), nil, "只回一次")
+    mrtEqual(l.takeAtStop(), nil, "已記過，停止時不再補")
+
+    l.add(at: 200, seconds: 22, wallClock: w1)
+    l.add(at: 230, seconds: 8.5, wallClock: w2)
+    mrtEqual(l.take(segmentStartedAt: 210), nil, "D 取最後一次")
+    mrtEqual(l.take(segmentStartedAt: 230), SleepEvent(t: 230, sleepSeconds: 30.5, wallClock: w2, segmentStartedAt: 230),
+             "合併成一筆：秒數累加、D 與 wallClock 取最後一次；段起點恰等於 D")
+
+    l.add(at: 300, seconds: 22, wallClock: w1)
+    mrtEqual(l.takeAtStop(), SleepEvent(t: 300, sleepSeconds: 22, wallClock: w1, segmentStartedAt: nil), "沒開成新段就停止")
+    mrtEqual(l.takeAtStop(), nil, "只補一筆")
+}
+
+// C-4.1.13
+func testRFSleepEventKeys() throws {
+    var meta = mrtSampleMeta()
+    mrtExpect(mrtJSONObject(meta)["sleepEvents"] == nil, "nil 時不得有 sleepEvents 鍵")
+    let old = try JSONDecoder().decode(RecordMeta.self, from: JSONEncoder().encode(meta))
+    mrtExpect(old.sleepEvents == nil, "沒有該鍵的舊檔解得回來")
+    mrtEqual(old, meta)
+
+    meta.sleepEvents = [
+        SleepEvent(t: 100.125, sleepSeconds: 22.5, wallClock: "2026-12-26T10:00:00+08:00", segmentStartedAt: 100.25),
+        SleepEvent(t: 300, sleepSeconds: 8, wallClock: "2026-12-26T10:05:00+08:00", segmentStartedAt: nil),
+    ]
+    let events = mrtJSONObject(meta)["sleepEvents"] as? [[String: Any]] ?? []
+    mrtEqual(events.count, 2)
+    for e in events { mrtEqual(Set(e.keys), ["t", "sleepSeconds", "wallClock", "segmentStartedAt"], "恰 4 個鍵") }
+    if events.count == 2 {
+        mrtNear((events[0]["t"] as? NSNumber)?.doubleValue, 100.125, tol: 1e-9)
+        mrtNear((events[0]["sleepSeconds"] as? NSNumber)?.doubleValue, 22.5, tol: 1e-9)
+        mrtNear((events[0]["segmentStartedAt"] as? NSNumber)?.doubleValue, 100.25, tol: 1e-9)
+        mrtExpect(mrtIsNull(events[1]["segmentStartedAt"]), "segmentStartedAt 為 nil 時寫 null")
+    }
+    mrtEqual(try JSONDecoder().decode(RecordMeta.self, from: JSONEncoder().encode(meta)), meta, "encode → decode")
+}
+
+// MARK: - C1、C3(a) 無聲告警與解除
+
+/// 正式門檻的偵測器（-60 dBFS、silenceAlertSeconds、0.5 秒時段）。
+func mrtRFAlarm() -> SilenceAlarm {
+    SilenceAlarm(thresholdDBFS: -60, seconds: silenceAlertSeconds, windowSeconds: 0.5)
+}
+
+/// 連續餵 windows 個同樣音量的時段；回傳不是 .none 的結果與它是第幾個時段（從 1 起）。
+func mrtRFFeed(_ a: inout SilenceAlarm, _ windows: Int, _ dbfs: Double) -> [String] {
+    (1...windows).compactMap { n in
+        let r = a.feed(dbfs: dbfs)
+        return r == .none ? nil : "\(n):\(r)"
+    }
+}
+
+// C-4.3.1
+func testRFSilenceConstant() throws {
+    mrtEqual(silenceAlertSeconds, 180)
+}
+
+// C-4.3.2
+func testRFSilence179And180() throws {
+    var a = mrtRFAlarm()
+    mrtEqual(mrtRFFeed(&a, 358, -70), [], "179 秒不告警")
+    mrtEqual(a.active, false)
+    mrtEqual(mrtRFFeed(&a, 2, -70), ["2:alert"], "第 360 個時段（180 秒）告警一次")
+    mrtEqual(a.active, true)
+    mrtEqual(mrtRFFeed(&a, 720, -70), [], "繼續安靜不再告警")
+}
+
+// C-4.3.3
+func testRFSilenceFromStart() throws {
+    var a = mrtRFAlarm()
+    mrtEqual(mrtRFFeed(&a, 400, -Double.infinity), ["360:alert"], "從第 1 個時段起就沒有聲音，同樣在第 360 個時段告警")
+}
+
+// C-4.3.4
+func testRFSilenceIntermittent() throws {
+    var a = mrtRFAlarm()
+    var out: [String] = []
+    for _ in 0..<20 {
+        out += mrtRFFeed(&a, 200, -Double.infinity)     // 安靜 100 秒
+        out += mrtRFFeed(&a, 1, -20)                    // 有聲 0.5 秒
+    }
+    mrtEqual(out, [], "斷斷續續的安靜告警 0 次，也沒有「解除」")
+}
+
+// C-4.3.5
+func testRFSilenceMessage() throws {
+    let system = silenceAlertMessage(source: .system), mic = silenceAlertMessage(source: .mic)
+    for m in [system, mic] { mrtContains(m, "連續 180 秒") }
+    mrtContains(system, "系統聲音")
+    mrtContains(mic, "麥克風")
+}
+
+// C-4.5.1
+func testRFSilenceClearedAndAgain() throws {
+    var a = mrtRFAlarm()
+    mrtEqual(mrtRFFeed(&a, 3, -20), [], "沒有告警過不回 .cleared")
+    mrtEqual(mrtRFFeed(&a, 360, -70), ["360:alert"])
+    mrtEqual(mrtRFFeed(&a, 3, -60), ["1:cleared"], "第一個 ≥ -60 dBFS 的時段解除，只回一次")
+    mrtEqual(a.active, false)
+    mrtEqual(mrtRFFeed(&a, 360, -60.1), ["360:alert"], "再連續安靜滿 180 秒再告警")
+    mrtEqual(a.active, true)
+}
+
+// C-4.5.2
+func testRFSilenceResetKeepsActive() throws {
+    var a = mrtRFAlarm()
+    _ = mrtRFFeed(&a, 360, -70)
+    a.reset()
+    mrtEqual(a.active, true, "告警後 reset()，active 不變")
+    mrtEqual(mrtRFFeed(&a, 400, -70), [], "還沒解除，不再告警")
+    mrtEqual(mrtRFFeed(&a, 1, -20), ["1:cleared"], "聲音恢復才解除")
+
+    var b = mrtRFAlarm()
+    _ = mrtRFFeed(&b, 300, -70)
+    b.reset()
+    mrtEqual(b.active, false)
+    mrtEqual(mrtRFFeed(&b, 360, -70), ["360:alert"], "沒有告警時 reset()，安靜秒數從 0 重算")
+}
+
+// C-4.5.3
+func testRFClearingAndActiveAlerts() throws {
+    let before = [
+        RecordWarning(t: 10, kind: .silenceSystem, message: "a", clearedAt: 20),
+        RecordWarning(t: 30, kind: .deviceChange, message: "b"),
+        RecordWarning(t: 40, kind: .silenceSystem, message: "c"),
+        RecordWarning(t: 50, kind: .silenceMic, message: "d"),
+        RecordWarning(t: 60, kind: .diskLow, message: "e"),
+    ]
+    mrtEqual(activeAlerts(before).map(\.message), ["c", "d", "e"], "只留告警類而且沒解除的，順序不變")
+    let after = clearingWarnings(before, kind: .silenceSystem, at: 70)
+    mrtEqual(after.map(\.message), before.map(\.message), "筆數與順序不變")
+    mrtEqual(after.map(\.clearedAt), [20, nil, 70, nil, nil], "只填同一種、還沒解除的；已填的不改")
+    mrtEqual(activeAlerts(after).map(\.message), ["d", "e"])
+    mrtEqual(activeAlerts([]), [])
+}
+
+// C-4.5.4
+func testRFWarningKeys() throws {
+    var w = RecordWarning(t: 10, kind: .silenceMic, message: "範例")
+    mrtEqual(Set(mrtJSONObject(w).keys), ["t", "kind", "message"], "clearedAt 為 nil 時恰三鍵")
+    w.clearedAt = 12.5
+    mrtEqual(Set(mrtJSONObject(w).keys), ["t", "kind", "message", "clearedAt"])
+    mrtEqual(try JSONDecoder().decode(RecordWarning.self, from: JSONEncoder().encode(w)), w, "encode → decode")
+    let old = try JSONDecoder().decode(RecordWarning.self, from: Data(#"{"t":1.5,"kind":"silence_system","message":"範例"}"#.utf8))
+    mrtEqual(old, RecordWarning(t: 1.5, kind: .silenceSystem, message: "範例"), "沒有 clearedAt 的舊檔")
+}
+
+// MARK: - C2 音訊檢查重試
+
+// C-4.4.1
+func testRFProbeRetryDelay() throws {
+    mrtEqual(probeRetryDelay(afterFailure: 1), 2.0)
+    mrtEqual(probeRetryDelay(afterFailure: 2), 4.0)
+    mrtEqual(probeRetryDelay(afterFailure: 3), nil)
+    mrtEqual(probeRetryDelay(afterFailure: 0), nil)
+}
+
+// MARK: - C4 有聲音的排前面
+
+func mrtRFRows(_ audible: Set<String>) -> [WindowListRow] {
+    buildWindowRows(candidates: mrtFixtureCandidates, displays: mrtDisplays, chrome: mrtFixtureChrome,
+                    automation: .authorized, audible: audible)
+}
+
+// C-4.6.1（mrtExpectedOrder＝★ → 前景 → 面積 → windowID 的既有順序）
+func testRFAudibleFirst() throws {
+    mrtEqual(mrtRFRows(["com.apple.Safari"]).map(\.windowID),
+             [4001] + mrtExpectedOrder.filter { $0 != 4001 }, "Safari 在播放：排在 ★ 與前景視窗之前")
+    let chrome: [UInt32] = [mrtMPlusID, 1003, 1002, 1004, 1005, 1006, 1007, 1008]
+    mrtEqual(mrtRFRows(["com.google.Chrome"]).map(\.windowID), chrome + [2001, 4001, 3001], "兩組內部各照原順序")
+    mrtEqual(mrtRFRows(["com.apple.Safari", "com.microsoft.teams2"]).map(\.windowID),
+             [2001, 4001] + mrtExpectedOrder.filter { $0 != 2001 && $0 != 4001 }, "有聲音的那一組內 ★ 在前")
+}
+
+// C-4.6.2
+func testRFAudibleFallback() throws {
+    let base = buildWindowRows(candidates: mrtFixtureCandidates, displays: mrtDisplays, chrome: mrtFixtureChrome,
+                               automation: .authorized)
+    mrtEqual(base.map(\.windowID), mrtExpectedOrder, "沒給 audible：照原順序")
+    mrtEqual(mrtRFRows([]), base, "空集合")
+    mrtEqual(mrtRFRows(Set(mrtFixtureCandidates.map(\.bundleID))), base, "全部都在播放")
+    mrtEqual(mrtRFRows(["com.example.not-listed"]), base, "播放的 app 沒有視窗")
+    let sorted = mrtRFRows(["com.apple.Safari"])
+    mrtEqual(sorted.sorted { $0.windowID < $1.windowID }, base.sorted { $0.windowID < $1.windowID }, "只改順序，列的內容不變")
+    if let first = sorted.first { mrtEqual(mrtJSONObject(first).count, 15, "鍵仍為 15 個") }
+}
+
+// C-4.6.3
+func testRFAudibleBundleIDs() throws {
+    let chromeApp = "/Applications/Google Chrome.app"
+    let helper = chromeApp + "/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/"
+        + "Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+    let webApp = "/Users/example/Applications/Chrome Apps.localized/範例.app"
+    let ids = [chromeApp: "com.google.Chrome", webApp: "com.google.Chrome.app.example",
+               "/Applications/Safari.app": "com.apple.Safari"]
+    let processes = [
+        AudioProcessInfo(bundleID: "com.google.Chrome.helper", executablePath: helper, runningOutput: true),
+        AudioProcessInfo(bundleID: "com.google.Chrome.app.example", executablePath: webApp + "/Contents/MacOS/app_mode_loader",
+                         runningOutput: false),
+        AudioProcessInfo(bundleID: "com.apple.Safari", executablePath: "/Applications/Safari.app/Contents/MacOS/Safari",
+                         runningOutput: false),
+    ]
+    let got = audibleBundleIDs(processes) { ids[$0] }
+    mrtEqual(got, ["com.google.Chrome.helper", "com.google.Chrome"], "回報的與最外層 app 的 bundle ID；沒在播放的不算")
+    mrtExpect(!got.contains { $0.hasPrefix("com.google.Chrome.app.") }, "不含網頁 app 的 ID")
+
+    mrtEqual(audibleBundleIDs([AudioProcessInfo(bundleID: "com.example.tool", executablePath: nil, runningOutput: true)]) { ids[$0] },
+             ["com.example.tool"], "拿不到路徑：只有回報的")
+    mrtEqual(audibleBundleIDs([AudioProcessInfo(bundleID: nil, executablePath: helper, runningOutput: true)]) { ids[$0] },
+             ["com.google.Chrome"], "沒有回報 bundle ID：只有最外層 app 的")
+    mrtEqual(audibleBundleIDs([AudioProcessInfo(bundleID: nil, executablePath: "/usr/bin/afplay", runningOutput: true)]) { ids[$0] },
+             [], "兩者都沒有")
+    mrtEqual(audibleBundleIDs([]) { ids[$0] }, [])
+}
+
+// C-4.6.4
+func testRFOutermostAppPath() throws {
+    mrtEqual(outermostAppPath("/Applications/Outer.app/Contents/Frameworks/Inner.app/Contents/MacOS/Inner"),
+             "/Applications/Outer.app", "巢狀取最外層")
+    mrtEqual(outermostAppPath("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), "/Applications/Google Chrome.app")
+    mrtEqual(outermostAppPath("/usr/bin/afplay"), nil)
+    mrtEqual(outermostAppPath("/opt/my.apple/bin/tool"), nil, "只有副檔名是 .app 的目錄才算")
+}
