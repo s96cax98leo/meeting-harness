@@ -63,8 +63,8 @@ MH_RECORDER_DEST="$(mktemp -d)" bash tools/MeetingRecorder/build.sh
 「本子計劃的 commit」（pipeline P1.13、capture C-4.7.2、app Z-2）的量法：合併前對每個子任務分支執行下列指令，該子計劃各分支結果的聯集就是核對對象。
 
 ```
-起點="$(git merge-base feature/recorder-fixes feature/recorder-fixes--<子任務 id>)"
-git diff --name-only "$起點" feature/recorder-fixes--<子任務 id>
+BASE_SHA="$(git merge-base feature/recorder-fixes feature/recorder-fixes--<子任務 id>)"
+git diff --name-only "$BASE_SHA" feature/recorder-fixes--<子任務 id>
 ```
 
 主 session 把每個起點與終點的 sha 記進 build 段的紀錄，合併後才能重查。整個 epic 的核對用 `5b7fd6e` 當起點（spec 4.3.3）。
