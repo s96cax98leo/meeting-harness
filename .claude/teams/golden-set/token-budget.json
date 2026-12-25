@@ -1,0 +1,129 @@
+{
+ "workflows": {
+  "event-brief.js": {
+   "agents": 3,
+   "prompt_chars": 3645,
+   "shared_prefix_chars": 940
+  },
+  "event-post-merge.js": {
+   "agents": 3,
+   "prompt_chars": 4414,
+   "shared_prefix_chars": 1040
+  },
+  "event-pr-review.js": {
+   "agents": 13,
+   "prompt_chars": 14999,
+   "shared_prefix_chars": 935
+  },
+  "event.js": {
+   "agents": 7,
+   "prompt_chars": 8314,
+   "shared_prefix_chars": 897
+  },
+  "event.js#meeting": {
+   "agents": 7,
+   "prompt_chars": 8314,
+   "shared_prefix_chars": 897
+  },
+  "event.js#decision": {
+   "agents": 6,
+   "prompt_chars": 7720,
+   "shared_prefix_chars": 904
+  },
+  "event.js#demo-check": {
+   "agents": 6,
+   "prompt_chars": 8466,
+   "shared_prefix_chars": 1137
+  },
+  "event.js#reqs-change": {
+   "agents": 7,
+   "prompt_chars": 8602,
+   "shared_prefix_chars": 889
+  },
+  "event.js#upstream": {
+   "agents": 8,
+   "prompt_chars": 10688,
+   "shared_prefix_chars": 946
+  },
+  "flow-steps.js": {
+   "agents": 0,
+   "prompt_chars": 0,
+   "shared_prefix_chars": 0
+  },
+  "sdlc-build.js": {
+   "agents": 7,
+   "prompt_chars": 14100,
+   "shared_prefix_chars": 1381
+  },
+  "sdlc-deliver.js": {
+   "agents": 9,
+   "prompt_chars": 13911,
+   "shared_prefix_chars": 1253
+  },
+  "sdlc-design-revise.js": {
+   "agents": 4,
+   "prompt_chars": 8382,
+   "shared_prefix_chars": 1104
+  },
+  "sdlc-design.js": {
+   "agents": 5,
+   "prompt_chars": 10348,
+   "shared_prefix_chars": 1108
+  },
+  "sdlc-merge.js": {
+   "agents": 5,
+   "prompt_chars": 11500,
+   "shared_prefix_chars": 1559
+  },
+  "sdlc-plan.js": {
+   "agents": 9,
+   "prompt_chars": 15598,
+   "shared_prefix_chars": 1173
+  },
+  "sdlc-sync.js": {
+   "agents": 2,
+   "prompt_chars": 3658,
+   "shared_prefix_chars": 1160
+  },
+  "sdlc-test.js": {
+   "agents": 1,
+   "prompt_chars": 1667,
+   "shared_prefix_chars": 0
+  }
+ },
+ "recipes": {
+  "feature": {
+   "agents_plan_to_deliver": 31
+  },
+  "bugfix": {
+   "agents_plan_to_deliver": 17
+  },
+  "change": {
+   "agents_plan_to_deliver": 30
+  },
+  "hotfix": {
+   "agents_plan_to_deliver": 13
+  },
+  "refactor": {
+   "agents_plan_to_deliver": 22
+  },
+  "deps": {
+   "agents_plan_to_deliver": 21
+  },
+  "docs": {
+   "agents_plan_to_deliver": 12
+  },
+  "test-only": {
+   "agents_plan_to_deliver": 18
+  },
+  "perf": {
+   "agents_plan_to_deliver": 28
+  },
+  "spike": {
+   "agents_plan_to_deliver": 8
+  },
+  "revert": {
+   "agents_plan_to_deliver": 16
+  }
+ }
+}

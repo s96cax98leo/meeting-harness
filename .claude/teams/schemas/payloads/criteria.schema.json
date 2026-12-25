@@ -4,6 +4,7 @@
   "type": "object",
   "required": ["commit", "scope_covered", "scope_skipped", "criteria"],
   "properties": {
+    "not_merge": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "驗收測試只當證據時，verifier 宣稱不該進整合分支的測試檔（相對路徑；不可為絕對路徑、磁碟代號形式或含 ..）。宣稱不代表生效，判定看封存 manifest 與帳本"},
     "commit": {"type": "string", "description": "驗證當下的 HEAD；非 git 產出寫 n/a"},
     "scope_covered": {"type": "string"},
     "scope_skipped": {"type": "string", "description": "沒驗的與原因；沒有寫 none"},
@@ -19,10 +20,28 @@
           "command": {"type": "string"},
           "result": {"type": "string", "enum": ["pass", "fail", "not_verifiable"]},
           "evidence": {"type": "string"},
-          "repro": {"type": "string", "description": "fail 時：重現步驟／預期／實際／環境"}
+          "repro": {"type": "string", "description": "fail 時：重現步驟／預期／實際／環境"},
+          "fix_target": {"type": "string", "enum": ["product", "acceptance_test"], "description": "fail 時：要改的是產品程式（product）還是驗收測試本身過時（acceptance_test）；沒寫＝product。改驗收測試仍要人在 awf exception 帳本登記例外"},
+          "fix_reason": {"type": "string", "description": "fix_target 為 acceptance_test 時：規格哪一條與測試哪裡不一致"},
+          "reuse_prior": {"type": "boolean", "description": "verifier 表明這條想沿用上一輪的證據（只是聲明；有效與否由 awf done 依宣告路徑與兩棵樹的差異判定）"},
+          "evidence_commit": {"type": "string", "description": "證據對應的 commit；只由 awf done 寫，agent 自填與直接存檔一律拿掉"},
+          "evidence_tree": {"type": "string", "description": "證據對應的樹（git rev-parse <commit>^{tree}）；只由 awf done 寫，agent 自填與直接存檔一律拿掉"},
+          "not_verified": {"type": "object", "required": ["reason"], "description": "沿用無效時由 awf done 寫的降級標記（result 不改）；agent 自填與直接存檔一律拿掉", "properties": {"reason": {"type": "string", "enum": ["no_declared_paths", "outside_declared", "no_prior_evidence", "prior_untrusted", "result_changed", "tree_unavailable", "diff_failed"]}, "files": {"type": "array", "items": {"type": "string"}}, "omitted": {"type": "integer", "minimum": 0}}}
         }
       }
     },
-    "anti_cheat": {"type": "array", "items": {"type": "string"}, "description": "反作弊檢查發現的 file:line；沒有就空陣列"}
+    "anti_cheat": {
+      "type": "array",
+      "items": {
+        "type": ["string", "object"],
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["finding", "clean"], "description": "物件條目才有；字串條目（舊格式）一律當發現"},
+          "where": {"type": "string", "description": "finding：file:line；clean 不可帶"},
+          "note": {"type": "string", "description": "finding：發現內容；clean：檢查了什麼"}
+        }
+      },
+      "description": "反作弊檢查：發現用 {kind: finding, where, note}（舊格式字串也算發現）；檢查過沒問題用 {kind: clean, note}；沒有條目就空陣列"
+    }
   }
 }

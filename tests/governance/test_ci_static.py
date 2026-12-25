@@ -5,7 +5,7 @@
 import re
 import unittest
 
-from tests.governance.support import GUARD_CONFIG_REL, REPO
+from tests.governance.support import GUARD_CONFIG_REL, REPO, load_guard_config
 
 GH = REPO / ".github"
 CI = GH / "workflows" / "ci.yml"
@@ -100,12 +100,15 @@ class CiStaticTest(unittest.TestCase):
             self.assertNotIn("MH_CLIENT_NAMES_FILE", f.read_text(encoding="utf-8"), f"{m} 會讀名稱清單，不能進 CI")
 
     def test_gate_workflow_present(self):
-        """§4.5.5：agent-merge-gate.yml 存在、含 pull_request_target 與 agent-merge-gate/decision、沒有未替換的模版佔位。
+        """§4.5.5：auto_merge 關閉時不放 agent-merge-gate.yml；開啟時它要存在、含 pull_request_target 與 agent-merge-gate/decision、沒有未替換的模版佔位。
 
         GitHub Actions 的運算式一律寫成 `${{ … }}`，所以「不含 `{{`」以「`{{` 前面不是 `$`」判定（未替換的 init 佔位）。
         """
         p = GH / "workflows" / "agent-merge-gate.yml"
-        self.assertTrue(p.is_file(), ".github/workflows/agent-merge-gate.yml 不存在")
+        if load_guard_config()["auto_merge"]["enabled"] is False:
+            self.assertFalse(p.exists(), "auto_merge 關閉，不應有 agent-merge-gate.yml（它需要 awf-linux-x64）")
+            return
+        self.assertTrue(p.is_file(), "auto_merge 已開啟，但 .github/workflows/agent-merge-gate.yml 不存在")
         t = p.read_text(encoding="utf-8")
         self.assertIn("pull_request_target", t)
         self.assertIn("agent-merge-gate/decision", t)

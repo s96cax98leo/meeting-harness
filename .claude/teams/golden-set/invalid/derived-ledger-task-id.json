@@ -1,0 +1,16 @@
+{
+  "schema": "derived-ledger",
+  "semantic": true,
+  "expect": "TASK-",
+  "data": {
+    "v": 1,
+    "op": "add",
+    "id": "dw-TASK-12345",
+    "text": "x",
+    "origin": {
+      "run": "r",
+      "stage": "deliver",
+      "kind": "closed"
+    }
+  }
+}

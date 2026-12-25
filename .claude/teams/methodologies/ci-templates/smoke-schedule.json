@@ -1,0 +1,32 @@
+{
+  "id": "smoke-schedule",
+  "title": "PR 冒煙、排程跑全量",
+  "description": "PR 只跑 smoke；full 每天排程跑，失敗通知負責人（延後層，owner 與 notify 要改成實際的值）",
+  "ci": {
+    "tiers": [
+      {
+        "id": "smoke",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr"
+        ],
+        "required": true,
+        "role": "important"
+      },
+      {
+        "id": "full",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "schedule"
+        ],
+        "cron": "0 3 * * *",
+        "owner": "team-lead",
+        "notify": {
+          "by": "issue",
+          "to": "team-lead"
+        }
+      }
+    ],
+    "template": "smoke-schedule"
+  }
+}
