@@ -50,7 +50,8 @@ prep：防閒置睡眠 → 背景分離 ＋（等 worker → 拼接，或整檔�
 | 沒有文字 | 沒有人聲 | 兩個 stage 都 `done`，寫 `notice` |
 | 有文字 | 沒有人聲 | 同上。文字多半是雜訊誤認；raw 不動，`transcript.speakers.md` 檔頭註明要先聽過再採信 |
 | 沒有文字 | 有人聲 | `transcribe` 記 `failed`：可能漏轉，不能報成功 |
-| 沒有文字 | 這場不做分離 | `transcribe` 為 `done`，寫 `notice` |
+| 沒有文字 | 這場不做分離 | `transcribe` 為 `done`，寫 `notice`（種類照 §4.2）。沒有分離可以對照，分不出是不是漏轉 |
+| 有文字 | 這場不做分離 | 照舊 `done`，不寫 `notice` |
 | 任一步真的失敗 | — | 照舊 `failed`，不寫 `notice` |
 
 以分離結果為準，是因為轉錄模型在靜音段會自己編出文字（`meeting-transcribe/SKILL.md:39-40`）。放棄的是：分離漏掉很小聲的人聲時，會被報成沒有人聲；所以文字一律保留。
@@ -66,7 +67,7 @@ prep：防閒置睡眠 → 背景分離 ＋（等 worker → 拼接，或整檔�
 - `_diarize_pyannote.py` 沒有人聲時照常寫 `segments: []` 並回 0；不寫語者向量，所以不會做聲紋比對。
 - `_merge_speakers.py`：講者段是空陣列時照常輸出，文字歸 `SPEAKER_?`；沒有逐字段、但有講者段時仍回 3（`test_ms_iron_rules.py:321` 釘住）。
 - `_render.py`：講者段為空時全部歸 `SPEAKER_?`，「（聽不清）」標記才加得上去（鐵則 4）。VTT 內容不變。
-- 全離線流程（`meeting.sh local`）遇到有 `notice` 的場次不做本機總結，避免模型憑空寫紀錄。
+- 全離線流程（`meeting.sh local`）遇到有 `notice` 的場次不做本機總結，也不發佈，避免模型憑空寫紀錄（使用者 2026-12-26 決定）。代價是分離漏聽時那一場也沒有總結；補救是手動執行 `meeting summarize-local <場次>`。
 - `notice` 由 `state-begin` 重寫 `prep` 時自動清掉，不會留到下一次。
 
 ## 5. A5：增量結果不輕易作廢

@@ -41,7 +41,7 @@ SCStream ─sample─> [是採用中的 stream？] ─> q ─> [睡過嗎？] �
 
 | 元件 | 位置 | 做什麼 |
 |---|---|---|
-| `SleepClock`、`AudioLagCorrector`、`retimedAudioSample`、`sleepNotificationText` | `Core/SleepWatch.swift`（新） | 睡了多久、聲音時間戳要補幾秒、改時間戳、通知文字 |
+| `SleepClock`、`SleepLedger`、`AudioLagCorrector`、`retimedAudioSample`、`sleepNotificationText` | `Core/SleepWatch.swift`（新） | 睡了多久、哪些睡眠還沒記錄、聲音時間戳要補幾秒、改時間戳、通知文字 |
 | `RecordingSession+Sleep.swift`（新） | `Capture/` | 讀兩個時鐘、送事件給排程器、寫 `sleepEvents` 與 log、發通知 |
 | `SegmentScheduler` 的 `.wake(at:)` | `Core/` | 記住 D，下一個 `start ≥ D` 的 sample 以 `.sleep` 開新段 |
 | `SilenceAlarm` | `Core/Detectors.swift` | 包住 `SilenceDetector`，回傳「告警」或「解除」 |
@@ -64,19 +64,19 @@ SCStream ─sample─> [是採用中的 stream？] ─> q ─> [睡過嗎？] �
 ### 2.1 B1 睡眠後換段
 
 1. `q` 上處理每個 sample 之前、以及每 0.5 秒的 `closeLevels`，各呼叫一次 `noticeSleep()`：以 `SleepClock` 比對兩個時鐘，差變大 ≥ 0.5 秒就是睡過，得到睡眠秒數與當下的錄製時鐘 D。
-2. 立刻寫 log，並送 `.wake(at: D)` 給排程器。
-3. 排程器遇到 `start ≥ D` 的 sample 時開新段，原因 `.sleep`，邊界＝該 sample 的起點；優先於格式變更與定期換段。還沒開段又再睡一次時，D 取較晚的，秒數累加，只換一次段。
-4. 新段開好後寫一筆 `sleepEvents`，並發通知。若新段是因為別的原因開的（例如寫檔失敗），而且邊界已在 D 之後，同樣記錄與通知。
+2. 立刻寫 log，記進 `SleepLedger`，再送 `.wake(at: D)` 給排程器。
+3. 排程器遇到 `start ≥ D` 的 sample 時開新段，原因 `.sleep`，邊界＝該 sample 的起點；優先於格式變更、輸出裝置變更與定期換段，但排在寫檔失敗與繼續錄製之後（這兩種本來就要開新段）。任何原因開的新段只要邊界 ≥ D，就清掉 `wakePoint`，不會再多換一段。還沒開段又再睡一次時，D 取較晚的，秒數累加，只換一次段。
+4. `startNewSegment` 每次開段都呼叫 `SleepLedger.take(segmentStartedAt:)`；有回傳就寫一筆 `sleepEvents` 並發通知。所以因別的原因（例如寫檔失敗）開的段也會記錄與通知，而且只有一次。
 5. 每一路聲音醒後的第一個 sample，若「送達時刻 − 結束時間戳」> 1.0 秒，之後都補上這個差（扣掉睡前平時的延遲）。補正後若變成超前 0.5 秒以上，代表時間戳自己恢復了，補正歸零。
 6. 暫停中睡眠：只寫 log。那段本來就不錄，繼續時會開新段，不另記錄、不通知。停止中睡眠也只寫 log。
-7. 醒後一直沒有任何 sample 就停止：`sleepEvents` 仍補一筆，`segmentStartedAt` 為 null。
+7. 醒後沒有開成新段就停止：`drainWriters` 呼叫 `SleepLedger.takeAtStop()`，補一筆 `segmentStartedAt` 為 null 的 `sleepEvents`，**也發通知**，內文改為「醒來後到停止前也沒有新的內容」。理由：使用者決定（Q5）是少了一段就通知，沒有限定要換段成功。捨棄錄製時不補、不通知。
 
 通知由錄製程序自己發，不寫進 `warnings`，所以不會讓選單列一直維持告警。`Notifier.post` 最多會等 3 秒，不能在 `q` 上呼叫。
 
 ### 2.2 收尾與驗收工具
 
 - `gapStats` 照原公式算，睡眠造成的空隙照實寫進去，不扣除。
-- 要修一處：某段完全沒有聲音時，`write_manifest` 目前會跳過它，把前後兩段當成相鄰，空隙多算一整段。B1 的「到段尾沒聲音」會走到這裡。改成只算相鄰段落，沒有聲音長度的那段不算它後面的空隙，與 `e2e_check.py` 的 `c_gap` 一致。
+- 要修一處：某段完全沒有聲音時，`write_manifest` 目前會跳過它，把前後兩段當成相鄰，空隙多算一整段。B1 的「到段尾沒聲音」會走到這裡。改成只算相鄰段落，沒有聲音長度的那段不算它後面的空隙，與 `e2e_check.py` 的 `c_gap` 一致。這會改變 `boundaries` 的筆數與 `max`、`total`，而且不限於睡過的場次，所以列為 MR §3.2、§3.11 的 delta（spec §5）。
 - 修正在 `bin/lib/_finalize_state.py`；`_record_finalize.py` 不改。
 
 ### 2.3 C1、C3(a) 無聲告警與解除

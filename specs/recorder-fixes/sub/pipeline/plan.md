@@ -42,14 +42,15 @@
 ### `pipeline-prep`
 - `caffeinate` 的輸出入都導到 `/dev/null`，否則呼叫端會等它關閉管線。
 - 分離結果出來後才能判斷「沒有文字但有人聲」；`prep-notice` 放在該場所有 stage 之後。
+- 不做分離時（`prep.expect` 沒有 `diarize`），「沒有文字」直接算 `done`；`prep-notice` 依 `expect` 決定用哪一種判定（spec §2.2），不得因為場次裡留有舊的 `diarization.json` 就拿來用。
 - `_asr_env.py cli` 自己執行失敗時，退回 PATH 上的 `mlx_whisper`。
 
 ## 3. 每層合併後要跑的指令
 
 1. `bash bin/_lint.sh && bash bin/meeting.sh doctor`。第 2 層合併後，輸出要有 `✓ mlx-whisper`（doctor 永遠回 0，不看結束碼）。
-2. `$PY -m unittest discover -s tests/record -t .`。第 1 層合併後，只允許 §4 表中由 `pipeline-prep` 轉綠的測試仍紅。整合分支上另有 `capture` 的紅燈時，照總覽 `plan.md` §3 的表判斷。
+2. `$PY -m unittest discover -s tests/record -t .`。第 1 層合併後，只允許 §4 表中由 `pipeline-prep` 轉綠的測試仍紅。整合分支上另有 `capture` 的紅燈時，照總覽 `plan.md` §3.1 的表判斷。
 3. 第 2 層合併後，另以 `MH_ASR_VENV` 指向可用的替身環境，再跑一次第 2 項（P5.1）。
-4. `git diff --name-only <起點>..HEAD`，確認只有本表的檔案。
+4. `git diff --name-only <起點> <終點>`（起點與終點照總覽 `plan.md` §3.1），確認只有本表的檔案。
 
 ## 4. 驗收條件與測試
 
@@ -58,7 +59,7 @@
 | P1.1–P1.4、P1.8–P1.12、P5.2 | `test_rf_pipeline_env.py` | `pipeline-asr-env` |
 | P1.5 | `test_rf_pipeline_worker.py`、`test_rf_pipeline_prep.py` | `pipeline-asr-env`、`pipeline-prep` |
 | P1.6、P4.1–P4.8 | `test_rf_pipeline_worker.py` | `pipeline-asr-env` |
-| P1.7、P3.6、P3.8–P3.13、P4.9 | `test_rf_pipeline_prep.py` | `pipeline-prep` |
+| P1.7、P3.6、P3.8–P3.13、P3.15、P3.16、P4.9 | `test_rf_pipeline_prep.py` | `pipeline-prep` |
 | P2.1–P2.8 | `test_rf_pipeline_doctor.py` | P2.1–P2.5 `pipeline-asr-env`；P2.6–P2.8 `pipeline-prep` |
 | P3.1–P3.5 | `test_rf_pipeline_nospeech.py` | `pipeline-no-speech` |
 | P3.14 | `test_rf_pipeline_docs.py` | `pipeline-prep` |

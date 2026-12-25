@@ -53,7 +53,7 @@ func clearingWarnings(_ warnings: [RecordWarning], kind: WarningKind, at t: Doub
 | `t` | 發現睡眠那一刻的錄製時鐘 D（秒，小數 3 位） |
 | `sleepSeconds` | 睡了幾秒（小數 1 位；換段前睡多次就累加） |
 | `wallClock` | 發現時的牆鐘時間（ISO 8601） |
-| `segmentStartedAt` | 醒後新段的 `startedAt`；沒有開成新段就寫 null |
+| `segmentStartedAt` | 醒後新段的 `startedAt`（不論換段原因）；到停止都沒有開新段就寫 null |
 
 ### 3.3 其他 Core 名稱
 
@@ -67,7 +67,12 @@ struct AudioLagCorrector {
     mutating func offset(_ s: AudioSource, end: Double, arrival: Double) -> Double         // 要加到時間戳的秒數
 }
 func retimedAudioSample(_ sb: CMSampleBuffer, by seconds: Double) -> CMSampleBuffer?
-func sleepNotificationText(seconds: Double) -> (title: String, body: String)
+func sleepNotificationText(seconds: Double, resumed: Bool) -> (title: String, body: String)   // resumed：醒後有開新段
+struct SleepLedger {                              // 還沒寫進 sleepEvents 的睡眠；多次睡眠合併成一筆
+    mutating func add(at d: Double, seconds: Double, wallClock: String)                    // d、wallClock 取最後一次，秒數累加
+    mutating func take(segmentStartedAt: Double) -> SleepEvent?                            // 段起點 ≥ d 才回，回了就清空
+    mutating func takeAtStop() -> SleepEvent?                                              // segmentStartedAt 為 nil，回了就清空
+}
 struct SleepEvent: Codable, Equatable { t, sleepSeconds, wallClock, segmentStartedAt: Double? }   // 放 Core/Records.swift
 
 // Core/Segments.swift：SwitchReason 在最後加 case sleep
@@ -96,14 +101,17 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | C-4.1.7 | 醒後聲音晚到但時間戳正確時（情況 a），`offset` 應回 0；已補正 11.0 秒之後，時間戳自己恢復（補正後超前 ≥ 0.5 秒）時，`offset` 應回到 0。 | `swift:testRFAudioLagRecovers` |
 | C-4.1.8 | `retimedAudioSample(sb, by: 11)` 的 PTS 應晚 11 秒，frame 數、每個 sample 的 duration、格式與資料內容應相同。 | `swift:testRFRetimedAudioSample` |
 | C-4.1.9 | 錄製實例應在 sample 進 `ingest` 之前與 `closeLevels` 中都呼叫 `noticeSleep(`；`noticeSleep` 應同時使用 `mach_continuous_time` 與 `mach_absolute_time`。 | `static::SleepStatic.test_notice_sleep_called` |
-| C-4.1.10 | 當因睡眠開了新段時，錄製實例應寫一筆 `sleepEvents`、寫一行含「電腦睡眠約 N 秒」的 log，並發一則通知。通知文字應為 `sleepNotificationText`：標題「錄音中間少了一段」，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後已換新段繼續錄。」；不得含場次名、視窗標題、路徑。 | `swift:testRFSleepNotificationText`；`static::SleepStatic.test_sleep_notification` |
+| C-4.1.10 | 當睡眠後開了新段、且段起點 ≥ D 時，不論換段原因（`.sleep`、`.writerFailure`、`.resume` 等），錄製實例應寫恰一筆 `sleepEvents` 並發恰一則通知。通知文字應為 `sleepNotificationText(seconds:resumed: true)`：標題「錄音中間少了一段」，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後已換新段繼續錄。」；不得含場次名、視窗標題、路徑。 | `swift:testRFSleepNotificationText`、`swift:testRFSleepLedger`；`static::SleepStatic.test_sleep_notification`（`startNewSegment` 對每一種原因都呼叫 `take(segmentStartedAt:`） |
 | C-4.1.11 | 睡眠通知不得寫入 `warnings`；`WarningKind` 應維持 8 個 case。`Notifier.post(` 不得在 `q` 上同步呼叫。 | `static::SleepStatic.test_no_new_warning_kind`、`::test_notifier_off_queue` |
-| C-4.1.12 | 醒後每一路第一個聲音到達時，系統應寫一行 log，含是哪一路、醒後幾秒到、時間戳落後幾秒、有沒有補正。 | `static::SleepStatic.test_audio_resume_logged` |
+| C-4.1.12 | 醒後每一路第一個聲音到達時，系統應寫一行 log，含是哪一路、醒後幾秒到、時間戳落後幾秒、有沒有補正、補正後剩餘落後幾秒（小數 3 位）。 | `static::SleepStatic.test_audio_resume_logged` |
 | C-4.1.13 | `sleepEvents` 為 nil 時 `RecordMeta` 的 JSON 不得有該鍵；有值時每筆恰有 §3.2 的 4 個鍵，`segmentStartedAt` 為 nil 時寫 null；沒有該鍵的舊檔應解得回來。 | `swift:testRFSleepEventKeys` |
 | C-4.1.14 | 當某段完全沒有聲音長度時，收尾寫出的 `gapStats.boundaries` 應只含相鄰段落的空隙，不得把它前後兩段當成相鄰；其他場次的 `gapStats` 應與修改前相同。 | `finalize::test_silent_segment_not_bridged`、`::test_other_gaps_unchanged`；既有 `test_finalize.py`、`test_r2_finalize.py` |
 | C-4.1.15 | 有 `sleepEvents` 且 `segmentStartedAt` 與第 i+1 段的 `startedAt` 相差 < 0.5 秒時：`segment_cadence` 應略過該邊界；`gap` 的 0.5 秒判準應略過該邊界，以及該睡眠段落之後的那個邊界，並在說明寫出略過幾個。`gapStats.max` 仍以全部邊界核對。 | `e2e::test_sleep_boundary_exempt` |
 | C-4.1.16 | 沒有 `sleepEvents`、或 `segmentStartedAt` 差 ≥ 0.5 秒時，同樣的空隙與間隔應判 FAIL。 | `e2e::test_no_sleep_still_fails` |
-| C-4.1.17 | 在錄製中闔蓋約 20 秒再打開、再錄 2 分鐘以上後：log 應有睡眠秒數與兩路聲音的恢復紀錄；`sleepEvents` 有 1 筆；收到 1 則通知；新段開始後 10 秒起，播放中的畫面與聲音聽看不出錯開；`e2e_check.py` 的 `gap` 為 PASS。（要實機；由主 session 在使用者同意後做） | 人工 |
+| C-4.1.17 | 當錄製中闔蓋約 20 秒再打開、期間兩路都有聲音、再錄 3 分鐘以上時，下列各項應全部成立（要實機；由主 session 在使用者同意後做）：(1) log 有睡眠秒數與兩路聲音的恢復紀錄，兩路的剩餘落後都 < 0.3 秒；(2) `sleepEvents` 有 1 筆，`segmentStartedAt` 等於醒後新段的 `startedAt`；(3) 收到 1 則通知；(4) 對醒後新段與它的下一段，系統聲音、麥克風**各自**的結束時間（該檔該音軌最後一個封包的 `pts_time + duration_time`）與段長（`startedAt_{i+1} − startedAt_i`）相差 < 0.5 秒；(5) 新段開始後 10 秒起，播放時聽看不出錯開；(6) `e2e_check.py` 的 `gap`、`segment_cadence` 為 PASS。只有 (6) 通過不算通過，因為 C-4.1.15 豁免了睡眠段落之後的邊界。`stop_tail` 是已知 FAIL，不列入判定。 | (1)(2) 讀 log 與 `record.meta.json`；(4) 以 `ffprobe -show_entries packet=stream_index,pts_time,duration_time` 只讀時間戳；(3)(5) 人工 |
+| C-4.1.18 | 當 `noticeSleep` 發現睡眠時，不論在錄製中、暫停中或停止中，系統應立刻寫一行含「電腦睡眠約 N 秒」與發現時刻 D 的 log，而且寫在送 `.wake` 給排程器之前。暫停中與停止中只寫 log：不寫 `sleepEvents`、不通知。 | `static::SleepStatic.test_sleep_logged_on_detect` |
+| C-4.1.19 | 當醒後沒有開成任何新段就停止時，錄製實例應補恰一筆 `segmentStartedAt` 為 null 的 `sleepEvents`，並發恰一則通知：標題同 C-4.1.10，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後到停止前也沒有新的內容。」。捨棄這次錄製時不補、不通知。 | `swift:testRFSleepLedger`、`swift:testRFSleepNotificationText`；`static::SleepStatic.test_ledger_flushed_at_stop`（`drainWriters` 呼叫 `takeAtStop(`） |
+| C-4.1.20 | 當 `.wake` 之後的新段因 `.writerFailure` 或 `.resume` 開啟、且邊界 ≥ D 時，原因應維持原本的那一種，`wakePoint` 應清為 nil，不得再因同一次睡眠多換一段。 | `swift:testRFSchedulerWakeClearedByOtherSwitch` |
 
 ### 4.2 B2 開錄失敗不留殘段
 
@@ -152,13 +160,14 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | C-4.6.4 | `outermostAppPath` 應回路徑中第一個 `.app` 為止的部分；沒有 `.app` 時回 nil。 | `swift:testRFOutermostAppPath` |
 | C-4.6.5 | 若查詢失敗或超過 1 秒，視窗清單應照現有順序輸出，結束碼不變。查詢不得寫入任何音訊屬性，也不得影響錄製收音範圍。 | `static::AudibleStatic.test_timeout_fallback`、`::test_read_only` |
 | C-4.6.6 | `windows`（文字與 `--json`）與選單應使用同一份 `WindowListing.rows`。 | `static::AudibleStatic.test_single_listing` |
+| C-4.6.7 | 當目標 app 沒有聲音、而系統聲音擷取權限正常時，系統應只提示（第 5 項為 warn、code 0）並照常開錄，不得擋下；加上重試（C-4.4.2）之後仍應如此。 | 既有且不改：`PreflightTests.swift::testSystemAudioCheckTwoStage`、`::testSystemAudioWarnOnlyResult`，`test_record_sh.py::test_warn_only_starts_with_notice`；依據 MR §4.2.5、§4.2.6（MR:609-610） |
 
 ### 4.7 共同
 
 | 條號 | 驗收（EARS） | 測試 |
 |---|---|---|
 | C-4.7.1 | `RecordingSession.swift` 應 ≤ 1000 行；`bin/` 頂層檔數應維持 26；`_record_finalize.py` 應不變。 | 既有 `test_ms_refactor.py`；`git diff --stat` |
-| C-4.7.2 | 除 intent §5.2 第 1、2、5、6、7 項外，不得修改任何既有測試或驗收工具；`Tests/main.swift` 只多一列測試組登記。 | `git diff --diff-filter=M --name-only` |
+| C-4.7.2 | 本子計劃的 commit 除 intent §5.2 第 1、2、5、6、7 項外，不得修改任何既有測試或驗收工具；`Tests/main.swift` 只多一列測試組登記。第 3、4 項由 `app` 修改，不在本條範圍；整個 epic 由總覽 4.3.3 核對。 | `git diff --diff-filter=M --name-only <起點> <終點> -- tests tools/MeetingRecorder/Tests`，起點與終點照總覽 `plan.md` §3.1 |
 
 ## 5. 要修訂的既有條文（delta）
 
@@ -170,6 +179,7 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | MR §4.5.1（MR:648） | 15 秒改 180 秒；聲音恢復時填 `clearedAt` |
 | MR §4.36.9（MR:1757） | 六個改七個 |
 | MR §3.11 | `record.meta.json` 加選用鍵 `sleepEvents` |
+| MR §3.2、§3.11（MR:1002）的 `gapStats` | 現行實作先濾掉沒有聲音長度的段落，再把剩下的兩兩相減（`_finalize_state.py:276-283`）。改為只算原本相鄰的段落：第 k 段的 `audioDuration` 為 null 時，不產生 k→k+1 的 `boundaries`，所以筆數可能少於「段數 − 1」；`max`、`total` 由剩下的算，`wallClock`、`pausedTotal` 不變。**不限於睡過的場次**，任何有這種段落的場次在收尾或重新收尾時都適用；已存在的 `manifest.json` 不回頭改 |
 | MR §3.1（`warnings[]`） | 加選用鍵 `clearedAt` |
 | MR:837、874、931 | 提到 15 秒的敘述加註「recorder-fixes 改為 180 秒」 |
 
@@ -183,12 +193,14 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 ## 7. 疑慮
 
 1. **B1 的真正成因沒有驗證。** 三種情況見 ADR。做法對三種都設計了，但只有實機闔蓋能證明；補正門檻 1.0 秒是假設值。
-2. **C4 與 ★ 的先後，現有文字互相衝突。** G11 寫「有聲音的排在沒聲音的前面」，MR §3.8.5 寫 ★ 在最前。本檔照 G11；代價是背景播音樂的 app 會排在還沒出聲的會議視窗前面。待閘門 2 確認。
+2. **C4 與 ★ 的先後，現有文字互相衝突。** G11 寫「有聲音的排在沒聲音的前面」，MR §3.8.5 寫 ★ 在最前。本檔照 G11；代價是背景播音樂的 app 會排在還沒出聲的會議視窗前面。使用者 2026-12-26 決定照此做，按 Enter 的預設仍是第一個 ★。
 3. **「正在播放」不等於「聽得到聲音」。** Core Audio 回報的是輸出有沒有在運作；開著輸出但靜音的 app 也可能算在內。
 4. **C4 救不了那 3 場的情況。** 網頁 app 的聲音若由 Chrome 播放，往前排的是 Chrome 的視窗，不是網頁 app 的視窗。Safari 的聲音由系統元件播放，對不回 Safari，也不會往前。
 5. **180 秒的唯一來源與既有測試衝突。** 大綱要求秒數只來自 `silenceAlertSeconds`，但 `test_static_rules.py:276` 要求提示是字串原文。處理方式：保留原文，加測試核對兩者相等。
-6. **暫停或靜音時告警不解除**，是本檔訂的，intent 沒寫。結果是麥克風告警後按靜音，告警會一直留著，直到取消靜音且有聲音。待閘門 2 確認。
-7. **闔蓋那一場的 `stop_tail` 會判 FAIL。** 它比較總長與聲音長度，差 1 秒就不過（`e2e_check.py:1300`）；睡眠必然短少。它不在已核准的 7 項內，所以不改，闔蓋場次只列出、不作為判準。
+6. **暫停或靜音時告警不解除**，是本檔訂的，intent 沒寫。結果是麥克風告警後按靜音，告警會一直留著，直到取消靜音且有聲音。使用者 2026-12-26 決定照此做。
+7. **闔蓋那一場的 `stop_tail` 會判 FAIL。** 它比較總長與聲音長度，差 1 秒就不過（`e2e_check.py:1300`）；睡眠必然短少。它不在已核准的 7 項內，所以不改，闔蓋場次只列出、不作為判準。使用者 2026-12-26 決定列為已知 FAIL。
 8. **不到 3 分鐘的錄音不會有無聲告警**，這是 Q1、Q7 的直接結果。
 9. **開錄前的第二段檢查（測試音）若擷取開不起來，會被說成權限問題**（`PreflightRunner.swift:187-194,317`）。重試會減少發生，但誤報本身這次不修，列衍生工作。
 10. **醒後如果系統一直不送聲音，不會自動重開擷取**，要等 180 秒無聲告警。
+11. **沒開成新段就停止時也通知**（C-4.1.19），是依 Q5「通知使用者中間少了一段」的字面訂的，沒有單獨問過使用者。不通知的話，這種場次只有 log 看得到。
+12. **C-4.1.17 的 0.3 秒與 0.5 秒**：0.3 秒是睡眠 ADR 重訂門檻的界線，0.5 秒沿用 MR §4.4.3 的空隙判準。剩餘落後落在 0.3 到 1.0 秒之間時判不通過，回頭重訂補正門檻。

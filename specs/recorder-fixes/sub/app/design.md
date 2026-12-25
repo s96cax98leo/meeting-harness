@@ -37,7 +37,7 @@ let appearanceRedrawMinInterval: Double = 0.5
 
 - 待機時深淺色、對比、透明度固定為 false。計時沒畫出來時（`showTimer` 關、或該外觀不顯示計時）計時欄為空字串。
 
-**CPU 上限（建議值，閘門 2 核准）**
+**CPU 上限（使用者 2026-12-26 決定採用的推算值）**
 
 | 情境 | 10 分鐘內累計 CPU 上限 | 換算 |
 |---|---|---|
@@ -50,9 +50,10 @@ let appearanceRedrawMinInterval: Double = 0.5
 ### 3.2 快照讀取（C3(b)）
 見 `adr/adr-app-snapshot.md`。`Trigger/MenuBarSnapshot.swift`：
 
-- `struct MenuSnapshot`：`status`、`pidAlive`、`jobs`、`settings`、`prefs`、`hasHarness`、`defaultsRoot`、`abnormal`（異常中止的候選，nil＝沒有）。
+- `struct MenuSnapshot`：`seq`（遞增序號）、`status`、`pidAlive`、`jobs`、`settings`、`prefs`、`hasHarness`、`defaultsRoot`、`abnormal`（異常中止的候選，nil＝沒有）。
 - `final class MenuSnapshotReader`：背景序列佇列（`.userInitiated`；用更低的等級，轉錄時選單可能反應變慢），結果以 `DispatchQueue.main.async` 交回。
-- Core 新增 `struct RefreshGate`：`mutating func request() -> Bool`（true＝現在開始讀）、`mutating func finish() -> Bool`（true＝要再讀一輪）。
+- Core 新增 `struct RefreshGate`：`mutating func request(token: Int? = nil) -> Bool`（true＝現在開始讀）、`mutating func finish() -> (tokens: [Int], again: Bool)`（這一輪可以執行的後續動作、要不要再讀一輪）。閒置時的要求算這一輪，讀取中的要求算下一輪。
+- `refresh(then:)`：控制器把後續動作存成 token → closure，`finish()` 回傳哪些 token，就在快照套用之後執行哪些。10 個 `refresh()` 呼叫處逐一的做法見 ADR；要改的是通知的「開始錄製」、`performStop` 與第一份快照之前的 `startRecording`、`recordWindow`。
 - 控制器保留最近一份快照；`updateButton`、`updateHUD`、`checkObscured`、`notify`、會議偵測的 `enabled` 都用它。
 - 為了行數上限，`trackCompletion` 搬到 `MenuBar+Notifications.swift`。圖示遮擋檢查不能搬：`test_t7_fixes.py:61-68` 只看 `MenuBar.swift`。
 
@@ -65,7 +66,7 @@ let appearanceRedrawMinInterval: Double = 0.5
 - `abnormalStopSession`（Core）與 `abnormal_stop_session`（`bin/record.sh:1202`）的 phase 條件由 `stopping` 放寬為 `stopping` 或 `recording`，其他條件不變。
 - 現在只在選單啟動時檢查一次（`MenuBar.swift:169`）。選單通常一直開著，只放寬條件的話，錄到一半消失時仍不會有通知，G7 不成立。所以每份快照也檢查：連續兩份都成立才通知，同一 `runId` 在同一次執行只通知一次。
 - 要兩份的理由：讀狀態檔與查程序之間有空檔，正常結束時可能剛好讀到舊狀態。
-- Core 新增 `struct AbnormalStopWatch`：`mutating func observe(runId: String?) -> Bool`、`mutating func markNotified(_ runId: String)`（啟動檢查已通知時用）。
+- Core 新增 `struct AbnormalStopWatch`：`mutating func observe(runId: String?, seq: Int) -> Bool`（同一個 `seq` 重複觀察不多算）、`mutating func markNotified(_ runId: String)`（啟動檢查已通知時用）。
 - 段落是否待收尾要讀場次目錄，所以只在 phase 符合且程序已不在時才查，而且在背景佇列做。
 
 ### 3.5 通知文字（A4、C1）

@@ -37,12 +37,17 @@
 2. **「15 秒」的檢查跨了兩個平行子任務。** capture C-4.3.5 原本要求整個 `Sources/Capture/` 都沒有「15 秒」，但那些檔分屬 `capture-session` 與 `capture-preflight`，任一個先做完都過不了。已拆成兩支測試。
 3. **暫停不是獨立的 phase。** app B2-2 把 `paused` 列為「回 2」，容易誤解成暫停中消失不接手。實際上暫停中的 phase 仍是 `recording`，會接手；已補說明。
 
+審查後修正的落差（2026-12-26）：
+1. **`refresh()` 變成非同步，呼叫端卻照同步使用。** 會議偵測通知的「開始錄製」呼叫 `refresh()` 後馬上讀 `model.canStart`，會讀到上一份快照。已盤點全部 10 個呼叫處，並加上 `refresh(then:)`（[快照 ADR](sub/app/adr/adr-app-snapshot.md)）。
+2. **睡眠紀錄只涵蓋「因睡眠開新段」。** 改由 Core 的 `SleepLedger` 統一處理換段、別的原因開段與直接停止三種情況（capture design §2.1）。
+3. **不做講者分離的場次沒有定義「沒有人聲」。** 改以「引擎成功但沒有文字」判斷（pipeline spec §2.2）。
+
 另外核對過、沒有問題的一點：音訊檢查重試後，兩段檢查最久約 32 秒（每段 3 次、每次約 3.2 秒，加等待 6 秒；以讀碼估算），低於 CLI 等待開錄的 120 秒上限（`bin/record.sh:515`）。
 
 ## 3. 檔案所有權
 
 - 三個子計劃的檔案沒有重疊，完整清單在 `plan.md` §1。
-- 大綱列為可擁有、但規劃後確定不改的檔：`config.json`、`bin/setup-diarize.sh`、`bin/_record_finalize.py`、`bin/lib/_finalize_media.py`、`bin/lib/_finalize_sync.py`、`Capture/RecordingSession+AsrWorker.swift`。沒有子任務擁有它們；要改就先回報。
+- 大綱列為可擁有、但規劃後確定不改的檔：`Sources/main.swift`（C4 的查詢與排序都在 `WindowSource.swift`）、`config.json`、`bin/setup-diarize.sh`、`bin/_record_finalize.py`、`bin/lib/_finalize_media.py`、`bin/lib/_finalize_sync.py`、`Capture/RecordingSession+AsrWorker.swift`。沒有子任務擁有它們；要改就先回報。
 
 ## 4. 取捨（ADR）
 
@@ -52,4 +57,4 @@
 | [睡眠換段](sub/capture/adr/adr-rf-sleep-switch.md) | 比對兩個時鐘，換段並補正聲音時間戳 | 入睡當下的紀錄；擷取死掉時自動重開 |
 | [開錄失敗](sub/capture/adr/adr-rf-failed-start.md) | 開錄成功後才收 sample | 成功回報前的零星 sample |
 | [圖示重畫](sub/app/adr/adr-app-icon-redraw.md) | 內容沒變就不設圖，再加 0.5 秒去抖 | 連續切換外觀時最慢 1 秒才跟上 |
-| [快照讀檔](sub/app/adr/adr-app-snapshot.md) | 背景讀成一份快照再套用 | 畫面比檔案晚一次讀檔的時間 |
+| [快照讀檔](sub/app/adr/adr-app-snapshot.md) | 背景讀成一份快照再套用；要用結果的呼叫端改用 `refresh(then:)` | 畫面比檔案晚一次讀檔的時間 |

@@ -2,6 +2,7 @@
 
 - 依據：`intent.md`（閘門 1 已核准）與 run 目錄的 `gate1-decisions.md`、`research-code-contracts.md`。縮寫、行號、項目代號（A1–A5、B1–B2、C1–C4）同 intent；Swift 路徑省略 `tools/MeetingRecorder/Sources/`。
 - 結論：**拆成 3 個子計劃，預估共 10 個子任務**。彙整後實際是 12 個：`pipeline` 的測試獨立成一個，另加跨子計劃的 `int-contract`；以 `plan.md` 為準。
+- 本檔是規劃起點。之後的使用者決定（2026-12-26）見 `spec.md` §7.1：§4 第 1 點採「有聲音優先」，第 10 點採「不解除」。`Sources/main.swift` 規劃後確定不改，沒有子任務擁有它。
 - 理由：超過 8 個子任務的門檻；而且前處理（bash／Python）、錄製程序（Capture）、選單 app（Trigger）三塊可以做到檔案不重疊。C4 只動 2–3 個檔，不另立子計劃。
 
 ## 1. 子計劃

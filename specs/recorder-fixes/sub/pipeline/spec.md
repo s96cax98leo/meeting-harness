@@ -43,6 +43,11 @@
 | `no_speech` | 沒有人聲，其他情況 | 都是 `done` |
 | 沒有這個鍵 | 現況 | 現況 |
 
+「沒有人聲」的判定：
+
+- **這場做講者分離**（`prep.expect` 含 `diarize`）：分離成功，而且 `diarization.json` 的 `segments` 是空陣列。逐字稿有沒有文字都一樣。
+- **這場不做講者分離**：引擎成功、段落檔合法，而且所有文字都是空白（`transcript-empty` 回 0）。有任何文字就不算，因為沒有分離結果可以對照。
+
 只在這次 `runId` 的 `expect` 全部 `done` 時才寫；任何 stage 失敗時一定沒有這個鍵。
 
 ### 2.3 `bin/lib/_record_lib.py`
@@ -65,6 +70,7 @@
 | MS §4.8.3 | `diarize.sh` 失敗記 `failed` | 不變；沒有人聲不再算失敗 |
 | MS §4.8.10 | 全部成功印 ✅ | 不變；有 `notice` 的場次在 ✅ 之後各加一行說明 |
 | MS §4.11.7 | worker 還活著且 60 秒內有心跳時先等 | 持有 `worker.lock` 就等，放棄條件見 P4.5、P4.6。「不完整就整檔重轉」不變 |
+| `meeting local`（沒有既有條文；`bin/meeting.sh:447-454`、`README.md:117,373`） | 除了已有 `summary.md` 的場次，都做本機總結，成功後發佈 | 有 `prep.notice` 的場次也跳過，不總結、不發佈（使用者 2026-12-26 決定）。結束碼不變 |
 
 MR §4.28.4（ffprobe 30 秒）、MR §6 第 108 條（`zsh -lc`）、MS §4.1.4（頂層 26 個檔）不變。
 
@@ -86,7 +92,7 @@ MR §4.28.4（ffprobe 30 秒）、MR §6 第 108 條（`zsh -lc`）、MS §4.1.4
 | P1.10 | 若沒有 `uv`，則 `install` 應回 2；若目標路徑是一般目錄，則應回 5。兩者都不得改動任何檔案。 | `env::test_install_refuses` |
 | P1.11 | 當升級完成時，系統應保留舊環境目錄並印出它的路徑。 | `env::test_upgrade_keeps_old_dir` |
 | P1.12 | `_asr_env.txt` 的每個套件應為精確版本（`==`）並帶 `--hash`，且包含 `mlx-whisper==0.4.3`。 | `env::test_lock_pinned` |
-| P1.13 | 本子計劃的 commit 不得改動 `bin/record.sh`、`tools/MeetingRecorder/` 與既有測試；`bin/` 頂層維持 26 個檔。 | `git diff --name-only`；`bash bin/_lint.sh` |
+| P1.13 | 本子計劃的 commit 不得改動 `bin/record.sh`、`tools/MeetingRecorder/` 與既有測試；`bin/` 頂層維持 26 個檔。 | `git diff --name-only <起點> <終點>`，起點與終點照總覽 `plan.md` §3.1；`bash bin/_lint.sh` |
 
 ### P2 doctor（A2）
 
@@ -117,8 +123,10 @@ MR §4.28.4（ffprobe 30 秒）、MR §6 第 108 條（`zsh -lc`）、MS §4.1.4
 | P3.10 | 若逐字稿沒有文字、但分離有人聲，則 `transcribe` 應為 `failed`，且沒有 `notice`。 | `prep::test_blank_text_with_voice_fails` |
 | P3.11 | 當有人聲（包含系統聲音為空、麥克風有人聲）或任何 stage 失敗時，不得有 `notice`；重跑後有人聲時，上一次的 `notice` 應消失。 | `prep::test_no_notice_cases` |
 | P3.12 | 當這次 prep 有 `notice` 時，結尾應印 ✅，並逐場印「沒有錄到會議聲音，可能找不到音源」或「沒有偵測到人聲」；結束碼為 0。 | `prep::test_banner_notice` |
-| P3.13 | 當場次有 `notice` 時，`meeting.sh local` 不得對它執行本機總結。 | `prep::test_local_skips_notice` |
+| P3.13 | 當場次有 `notice` 時，`meeting.sh local` 不得對它執行本機總結，也不得執行發佈，應印一行「沒有偵測到人聲，不產生總結」並繼續處理其他場次；`stages` 不得有這次寫入的 `summarize`、`publish`，結束碼與現在相同。 | `prep::test_local_skips_notice` |
 | P3.14 | `meeting-transcribe`、`meeting-speakers`、`meeting-summary` 的 `SKILL.md` 應各有「沒有人聲」段落；`meeting-summary` 的該段應含 `no_meeting_audio`、`no_speech` 與「不得編造」。 | `docs::test_skills_no_speech` |
+| P3.15 | 當這場不做講者分離、引擎成功但逐字稿沒有文字時，prep 應使 `transcribe` 為 `done`、`stages` 沒有這次寫入的 `diarize`，並寫 `notice`：系統音量紀錄有資料而且沒有任何一格大於 -60 dBFS 時為 `no_meeting_audio`，其他情況（含沒有音量紀錄）為 `no_speech`。 | `prep::test_notice_without_diarize` |
+| P3.16 | 當這場不做講者分離、逐字稿有文字時，不得有 `notice`；若所有引擎都失敗，則 `transcribe` 應為 `failed`，也不得有 `notice`。 | `prep::test_no_notice_without_diarize` |
 
 ### P4 增量轉錄（A5）
 
@@ -145,7 +153,7 @@ MR §4.28.4（ffprobe 30 秒）、MR §6 第 108 條（`zsh -lc`）、MS §4.1.4
 
 ## 5. 疑慮
 
-1. **系統聲音為空、但麥克風有人聲時不提示。** 使用者的答覆限定在「沒有人聲的錄音」，這裡照字面寫。實際紀錄中 3 場系統聲音為空，就有 1 場成功產出分離結果，屬於這種；線上會議會因此只留下自己的聲音，前處理完成時沒有提示。180 秒的無聲告警仍會出現。改成也提示的話，面對面開會每次都會收到。
+1. **系統聲音為空、但麥克風有人聲時不提示。** 使用者的答覆限定在「沒有人聲的錄音」，這裡照字面寫。實際紀錄中 3 場系統聲音為空，就有 1 場成功產出分離結果，屬於這種；線上會議會因此只留下自己的聲音，前處理完成時沒有提示。180 秒的無聲告警仍會出現。改成也提示的話，面對面開會每次都會收到。使用者 2026-12-26 決定不警示。
 2. **大綱對 `no_meeting_audio` 的說明比較寬**（「系統聲音整場是空的」），沒寫出「沒有人聲」這個前提。彙整時已依 §2.2 修正大綱。
 3. **分離漏聽**：很小聲的人聲可能被報成「沒有偵測到人聲」。逐字稿文字仍保留，不會遺失。
 4. **心跳停頓的原因仍未知。** P4.4 讓判斷不再依賴它，但沒有消除它。
@@ -155,9 +163,11 @@ MR §4.28.4（ffprobe 30 秒）、MR §6 第 108 條（`zsh -lc`）、MS §4.1.4
 8. **`PYTHONPATH`**：worker 重新執行時保留它，既有測試靠它換替身。使用者若在登入環境全域設定 `PYTHONPATH`，worker 仍可能受影響；整檔轉錄已排除。
 9. **doctor 的 OCR 那一行有同樣的盲點**（查目前 shell 的 `python3`，`bin/meeting.sh:129`）。intent 的 A2 只涵蓋轉錄引擎，本次不改，列為衍生工作。
 10. **CI 綠不能當證據**：CI 只跑部分測試（intent §2 共同驗收）。
+11. **`meeting local` 跳過沒有人聲的場次，超出 intent 字面**（intent 只要求總結「要能讀」這種結果）。使用者 2026-12-26 同意，並已知道代價：人聲偵測漏聽時，那一場也沒有總結、不會發佈。補救方式是聽過之後自己執行 `meeting summarize-local <場次>`，它不看 `notice`，也不發佈。
+12. **不做分離、逐字稿又沒有文字時，分不出是真的沒人說話，還是引擎漏轉。** 沒有分離結果可以對照，所以報 `done` 加 `notice`，不報失敗。六種會議型態預設都做分離，只有 `config.json` 關掉分離時才會遇到。
 
 ## 6. 整合修訂與例外
 
 - 既有測試修改：無。intent §5.2 的 7 項都不屬於本子計劃。
 - 與大綱的差異：子任務 4 個（大綱預估 3 個），因為 profile 要求測試先行，測試獨立成一個；範圍內的 `config.json`、`bin/setup-diarize.sh`、`RecordingSession+AsrWorker.swift` 用不到，不改。
-- 待閘門 2 確認：§5 第 1 點；P4.5、P4.6 的 600 與 1,800 秒；前處理期間防閒置睡眠（用電池時較耗電）。
+- 使用者 2026-12-26 已決定的設計細節（spec＋plan 的核准仍待閘門 2）：§5 第 1、11 點；P4.5、P4.6 的 600 與 1,800 秒；前處理期間以 `caffeinate -i` 防閒置睡眠（代價：用電池時較耗電，擋不住闔蓋）。

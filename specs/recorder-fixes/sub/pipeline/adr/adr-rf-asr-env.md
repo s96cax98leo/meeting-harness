@@ -6,7 +6,7 @@
 
 ## 背景
 
-- 增量轉錄 worker 用 `record.defaults.json` 的 `python3`（`Capture/RecordingSession+AsrWorker.swift:38`），自動前處理經 `zsh -lc` 用 PATH 上的 `mlx_whisper`（`Trigger/Completion.swift:152-159`、`bin/transcribe.sh:146,198`）。兩者在 app 裡都落到同一支 Python 3.12。
+- 增量轉錄 worker 用 `record.defaults.json` 的 `python3`（`Capture/RecordingSession+AsrWorker.swift:32`），自動前處理經 `zsh -lc` 用 PATH 上的 `mlx_whisper`（`Trigger/Completion.swift:152-159`、`bin/transcribe.sh:146,198`）。兩者在 app 裡都落到同一支 Python 3.12。
 - 2026-12-26 重現：這支 Python 直接匯入 `mlx_whisper` 失敗，訊息為「Numba needs NumPy 2.0 or less. Got NumPy 2.5.」；加 `PYTHONNOUSERSITE=1` 後 numpy 為 2.0.1、匯入成功。互動 shell 的 `python3` 是另一支 3.13，本來就正常。
 - 要達到的結果（intent G1）：使用者的全域套件日後變動，不會再讓轉錄壞掉。全域套件包含使用者 site-packages，也包含那支 Python 自己的 site-packages。
 - 限制：不改使用者的全域套件；`record.defaults.json` 的 `python3` 意義不變、不改 `record.sh`；`bin/` 頂層維持 26 個檔；不改既有測試。

@@ -10,7 +10,7 @@
 | `capture-red` | test | — | B1、B2、C1、C2、C3、C4 | `tests/record/test_rf_capture_static.py`、`test_rf_capture_e2e.py`、`test_rf_capture_finalize.py`（新）；`tests/record/test_t7_fixes.py`、`test_static_rules.py`、`e2e_check.py`；`Tests/RFCaptureTests.swift`（新）、`Tests/main.swift`、`Tests/ControlTests.swift`、`Tests/R3SyncTests.swift` |
 | `capture-core` | code | `capture-red` | B1、C1、C2、C3、C4 | `Core/` 的 `Detectors`、`Records`、`Segments`、`SegmentScheduler`、`Preflight`、`WindowList`、`SleepWatch`（新）、`AudibleApps`（新）；`Capture/RecordingSession+Segments.swift` |
 | `capture-session` | code | `capture-core` | B1、B2、C1、C3 | `Capture/RecordingSession.swift`、`RecordingSession+Monitor.swift`、`RecordingSession+Stop.swift`、`RecordingSession+Sleep.swift`（新）；`bin/lib/_finalize_state.py` |
-| `capture-preflight` | code | `capture-core` | C1、C2、C4 | `Capture/PreflightRunner.swift`、`WindowSource.swift`、`AudioProcesses.swift`（新）；`main.swift` |
+| `capture-preflight` | code | `capture-core` | C1、C2、C4 | `Capture/PreflightRunner.swift`、`WindowSource.swift`、`AudioProcesses.swift`（新） |
 
 順序：`capture-red` → `capture-core` → `capture-session` 與 `capture-preflight` 同時做。
 
@@ -19,6 +19,7 @@
 - `Core/` 不再細分：名稱互相引用，分開反而要排隊。
 - `RecordingSession+Segments.swift` 歸 `capture-core`：`SwitchReason` 多一個 case，這個檔的 `switch` 不同時補上就編譯不過。它只需要補這一處。
 - 最後兩個改的檔案不重疊，可以並行。
+- `Sources/main.swift` 不屬於任何子任務，也不改：它只分派子指令，視窗清單都經 `WindowSource.swift` 的 `WindowListing`。
 
 ## 2. 要點
 
@@ -40,7 +41,8 @@
 **`capture-session`**
 - 「採用中的 stream」只在 `q` 上讀寫；在 `startCapture()` 成功後、寫「開始錄製」之前設定。
 - `sysSilence.reset()`、`micSilence.reset()` 這兩個字樣要留在 `RecordingSession.swift`（`test_r2_static.py` 有測），所以變數名不變，只換型別。
-- 睡眠的程式放 `RecordingSession+Sleep.swift`，主檔只加呼叫與狀態變數。
+- 睡眠的程式放 `RecordingSession+Sleep.swift`，主檔只加呼叫與狀態變數。`SleepLedger` 的兩個呼叫點是 `startNewSegment`（主檔）與 `drainWriters`（`+Stop`），都在本子任務的檔案內。
+- 停止時的睡眠通知同樣不得在 `q` 上同步呼叫 `Notifier.post(`。
 
 **`capture-preflight`**
 - 兩處提示維持字串原文「180 秒」。
@@ -50,11 +52,13 @@
 
 | 驗收 | 測試檔 | 由誰轉綠 |
 |---|---|---|
-| C-4.1.1–4.1.8、4.1.13，C-4.3.1–4.3.4，C-4.4.1，C-4.5.1–4.5.4，C-4.6.1–4.6.4 | `Tests/RFCaptureTests.swift` 等 Swift 測試 | `capture-core` |
-| C-4.1.9–4.1.12，C-4.2.*，C-4.3.1，C-4.3.5 的 `RecordingSession*.swift` 部分，C-4.5.5 | `test_rf_capture_static.py` 的 `SleepStatic`、`StartGateStatic`、`SilenceStatic` | `capture-session` |
+| C-4.1.1–4.1.8、4.1.10 與 4.1.19 的 `swift:` 部分、4.1.13、4.1.20，C-4.3.1–4.3.4，C-4.4.1，C-4.5.1–4.5.4，C-4.6.1–4.6.4 | `Tests/RFCaptureTests.swift` 等 Swift 測試 | `capture-core` |
+| C-4.1.9–4.1.12、4.1.18、4.1.19，C-4.2.*，C-4.3.1，C-4.3.5 的 `RecordingSession*.swift` 部分，C-4.5.5 | `test_rf_capture_static.py` 的 `SleepStatic`、`StartGateStatic`、`SilenceStatic` | `capture-session` |
 | C-4.1.14 | `test_rf_capture_finalize.py` | `capture-session` |
 | C-4.1.15、4.1.16 | `test_rf_capture_e2e.py` | `capture-red` |
 | C-4.3.5，C-4.4.2、4.4.3，C-4.6.5、4.6.6 | `test_rf_capture_static.py` 的 `PreflightTextStatic`、`ProbeStatic`、`AudibleStatic`；`test_t7_fixes.py`、`test_static_rules.py` | `capture-preflight` |
+| C-4.4.4，C-4.6.7 | 既有測試（不改，本來就綠）：`PreflightTests.swift`、`test_ms_app_static.py`、`test_record_sh.py` | `capture-preflight` 完成後仍須全綠 |
+| C-4.7.1、4.7.2 | 指令與 `git diff` | 每層整合 |
 | C-4.1.17 | 實機闔蓋 | 主 session，使用者同意後 |
 
 `static` 的類別依擁有者分開，最後兩個子任務各自有完整的類別可以判綠。
