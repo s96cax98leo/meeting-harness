@@ -21,7 +21,7 @@ class T7Fixes(unittest.TestCase):
         code = src(PREFLIGHT_RUNNER)
         self.assertRegex(code, r"(?s)PreflightResult\(\s*item:\s*\.mic_rms,\s*ok:\s*false,.{0,400}?warnOnly:\s*true\)",
                          "麥克風安靜時應以 PreflightResult(item: .mic_rms, …, warnOnly: true) 回報")
-        self.assertIn("15 秒", code)
+        self.assertIn("180 秒", code)
         self.assertNotIn("檢查時請對麥克風說一句話", code)
 
     # §6 第 103 條：從系統的畫面錄製指示停止＝一般停止

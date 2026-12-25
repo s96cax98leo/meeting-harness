@@ -273,8 +273,8 @@ class TestStaticRules(unittest.TestCase):
         # (a) 目標視窗 probe 仍在
         self.assertTrue(re.search(r"SCContentFilter\(\s*desktopIndependentWindow:", code),
                         "(a) 應對目標視窗開 SCContentFilter(desktopIndependentWindow:) 的 probe stream")
-        # (c) .warnTargetSilent 的訊息：三段文字都要是字串字面值裡的原文（不得靠插值拼出「15」）
-        for must in ("會議 app 目前沒有聲音", "擷取權限正常", "15 秒"):
+        # (c) .warnTargetSilent 的訊息：三段文字都要是字串字面值裡的原文（不得靠插值拼出「180」）
+        for must in ("會議 app 目前沒有聲音", "擷取權限正常", "180 秒"):
             self.assertTrue(any(must in l for l in lits),
                             f"第 5 項 warn 的訊息應含「{must}」（§4.2.5 (c)）")
         # (c) .fail 的訊息只含授權補救（t6 第二輪 D21；使用者核准的測試預期修改，spec §6 第 54 條）：
