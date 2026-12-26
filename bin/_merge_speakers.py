@@ -23,9 +23,14 @@ def load_speaker_segments(path):
     主要段來自 exclusive diarization（一個時間點只屬一位講者，對齊逐字稿最乾淨）；
     含重疊那份在主要段判不出歸屬時當第二順位——短插話（「對」「嗯」）常常落在
     exclusive 的空隙裡，退一步用重疊版通常就找得到人，而且仍然是有依據的歸屬。
+
+    主要段是空陣列＝沒有偵測到人聲，回 ([], [])；檔案沒有 segments 陣列＝不是合法的分離結果，回 (None, [])。
     """
     d = json.load(open(path, encoding="utf-8"))
-    return d.get("segments", []), d.get("segmentsOverlapped", [])
+    segs = d.get("segments") if isinstance(d, dict) else None
+    if not isinstance(segs, list):
+        return None, []
+    return segs, (d.get("segmentsOverlapped") or []) if segs else []
 
 def overlap(a0, a1, b0, b1):
     return max(0.0, min(a1, b1) - max(a0, b0))
@@ -93,10 +98,11 @@ def main():
 
     wsegs = load_whisper_segments(wj)
     ssegs, ssegs_all = load_speaker_segments(dj)
-    if not wsegs:
+    if ssegs is None:
+        print("ERROR: diarization.json 沒有 segments 陣列", file=sys.stderr); sys.exit(3)
+    no_speech = not ssegs      # 沒有人聲：照常輸出，文字都歸 SPEAKER_?（recorder-fixes sub/pipeline spec P3.3）
+    if not wsegs and not no_speech:
         print("ERROR: 無逐字段", file=sys.stderr); sys.exit(3)
-    if not ssegs:
-        print("ERROR: 無講者段", file=sys.stderr); sys.exit(3)
 
     # 選用：把總時長過短的講者（零星插話/雜訊）併入最近的主要講者
     # 用 MH_MIN_SPEAKER_SEC 設門檻（秒），預設 0 = 全部保留（誠實）
@@ -144,10 +150,14 @@ def main():
     disp = {sp: name_map.get(sp, sp) for sp in speakers}
 
     named = [s for s in speakers if s != UNKNOWN]
-    lines = ["# 逐字稿（講者分離）\n",
-             f"> 偵測講者數：{len(named)}　（{', '.join(disp[s] for s in named)}）",
-             "> 講者標籤為匿名，可用 speakers.map.json 對應真實姓名。"]
-    if UNKNOWN in speakers:
+    lines = ["# 逐字稿（講者分離）\n"]
+    if no_speech:
+        lines.append("> ⚠ 沒有偵測到人聲。" + ("以下文字多半是雜訊誤認，未指派歸屬；先聽過錄音再採信。" if blocks
+                                         else "逐字稿也沒有文字。"))
+    else:
+        lines += [f"> 偵測講者數：{len(named)}　（{', '.join(disp[s] for s in named)}）",
+                  "> 講者標籤為匿名，可用 speakers.map.json 對應真實姓名。"]
+    if UNKNOWN in speakers and not no_speech:
         n_unk = sum(1 for b in blocks if b["spk"] == UNKNOWN)
         lines.append(f"> ⚠ 有 {n_unk} 段找不到足夠的重疊證據（< {MIN_OVERLAP_RATIO:.0%} 且 < {MIN_OVERLAP_SEC} 秒），"
                      "標為 SPEAKER_?，未指派歸屬（多為靜音段誤判或重疊講話）。")

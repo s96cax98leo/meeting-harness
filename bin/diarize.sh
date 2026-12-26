@@ -66,13 +66,13 @@ if [[ "$rc" -ne 0 ]]; then
   case "$rc" in
     2|3) echo "[diarize] → 環境問題： bash $BIN/setup-diarize.sh" >&2 ;;
     4|5) echo "[diarize] → HuggingFace 授權／token 問題，見上面訊息" >&2 ;;
-    6)   echo "[diarize] → 音檔沒有偵測到語音；可試 MH_DIARIZE_DEVICE=cpu 再跑一次" >&2 ;;
   esac
   echo "[diarize] → 轉錄與其餘流程不受影響；修好後單獨補跑： meeting.sh diarize <場次>" >&2
   exit 5
 fi
 
-# 聲紋庫比對：命中就寫進 錄音/speakers.map.json（信心 <0.75 的只當線索，不改名）
+# 聲紋庫比對：命中就寫進 錄音/speakers.map.json（信心 <0.75 的只當線索，不改名）。
+# 沒有人聲時分離仍回 0（segments 是空陣列），但不寫向量，所以不比對。
 if [[ -s "$MH_EMBEDDINGS_OUT" ]]; then
   python3 "$BIN/_voiceprint.py" match "$SESS" --embeddings "$MH_EMBEDDINGS_OUT" 2>/dev/null | tail -1
 fi

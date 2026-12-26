@@ -6,6 +6,7 @@
 用 pyannote.audio 4 的 speaker-diarization-community-1 做講者分離，跑 Apple Silicon GPU（MPS）。
 輸出格式與舊版（senko）相同，下游 _merge_speakers.py 不用改：
   {"segments":[{"start":float,"end":float,"speaker":"SPEAKER_00"}...], "numSpeakers":n, ...}
+沒有人聲時 segments 是 []、numSpeakers 是 0，不寫語者向量，結束碼仍是 0。
 
 講者數控制（由 _profile.py 依會議型態決定，透過環境變數傳入）：
   MH_NUM_SPEAKERS=2     已知人數就鎖死（一對一、有出席名單的客戶會議）
@@ -219,6 +220,18 @@ def embed_speaker(args):
     return 0
 
 
+def pick_annotations(result):
+    """pyannote 的結果 → (主體 annotation, 含重疊的 annotation 或 None)。
+    pyannote 4 回傳物件帶 exclusive_speaker_diarization／speaker_diarization；舊版直接回 Annotation。兩種都接。
+    空的 Annotation 布林值為假，所以有沒有這個屬性要用 is not None 判斷，不能用 or 串接到 result
+    （沒有人聲時會拿到整個 output 物件而當掉）。exclusive 版是空的、含重疊版有段落時用後者。"""
+    overlapped = getattr(result, "speaker_diarization", None)
+    found = [a for a in (getattr(result, "exclusive_speaker_diarization", None), overlapped) if a is not None]
+    if not found:
+        return result, None
+    return next((a for a in found if a), found[0]), overlapped
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--embed-speaker":
         sys.exit(embed_speaker(sys.argv[2:]))
@@ -263,11 +276,7 @@ def main():
         else:
             embeddings = getattr(result, "speaker_embeddings", None)
 
-    # pyannote 4 回傳物件帶 speaker_diarization / exclusive_speaker_diarization；
-    # 舊版直接回 Annotation。兩種都接。
-    ann = getattr(result, "exclusive_speaker_diarization", None) or \
-          getattr(result, "speaker_diarization", None) or result
-    overlapped = getattr(result, "speaker_diarization", None)
+    ann, overlapped = pick_annotations(result)
 
     def to_segs(annotation):
         out = []
@@ -295,11 +304,8 @@ def main():
             order.append(s["speaker"])
         s["speaker"] = mapping[s["speaker"]]
 
-    if not segs:
-        print(json.dumps({"error": "沒有偵測到任何語音段落",
-                          "hint": "確認音檔有人聲；或改用 MH_DIARIZE_DEVICE=cpu 再試一次"},
-                         ensure_ascii=False), file=sys.stderr)
-        sys.exit(6)
+    if not segs:      # 不是失敗：照常寫 segments []，不寫語者向量（recorder-fixes sub/pipeline spec P3.1）
+        print("[diarize] 沒有偵測到人聲", file=sys.stderr)
 
     n_overlap = 0
     if overlapped is not None and overlapped is not ann:
@@ -321,7 +327,7 @@ def main():
     # 語者向量（聲紋庫用）：pyannote 回的是 (n_speakers, dim)，列順序＝原始標籤順序。
     # 先寫向量、設好 meta["embeddings"]，再寫 diarization.json（spec §4.6.9；原本寫完才設，meta 永遠沒這個鍵）
     emb_path = os.environ.get("MH_EMBEDDINGS_OUT")
-    if emb_path and embeddings is not None:
+    if emb_path and embeddings is not None and segs:
         try:
             # pyannote 的 centroid 列順序＝它自己的標籤排序（SPEAKER_00, 01, …），
             # 不是我們依出現時間重編的順序，所以要照它的標籤名排序來對。

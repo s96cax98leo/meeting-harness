@@ -306,18 +306,19 @@ def _fold_minor_speakers(ssegs):
                 sp["speaker"] = nearest_major(sp) or sp["speaker"]
 
 def speaker_assigner(rec_dir):
-    """回傳 (assign, name_map)；assign(seg) → 講者代號（證據不足為 UNKNOWN）。沒有講者分段時回傳 (None, {})。
-    歸屬本身用 _merge_speakers.assign_speaker（_merge_speakers.py:47）；
-    「主要段判不出來就退到含重疊那份再試一次」照抄 _merge_speakers.py:123-129。"""
+    """回傳 (assign, name_map)；assign(seg) → 講者代號（證據不足為 UNKNOWN）。
+    沒有分離結果（缺檔、沒有 segments 陣列）時回傳 (None, {})；segments 是空陣列（沒有人聲）時一律回 UNKNOWN。
+    歸屬本身用 _merge_speakers.assign_speaker；
+    「主要段判不出來就退到含重疊那份再試一次」照抄 _merge_speakers.main 內的 assign。"""
     dp = os.path.join(rec_dir, "diarization.json")
     if not os.path.isfile(dp):
         return None, {}
     ms = _merge_module()
-    ssegs, ssegs_all = ms.load_speaker_segments(dp)          # _merge_speakers.py:20
-    if not ssegs:
+    ssegs, ssegs_all = ms.load_speaker_segments(dp)
+    if ssegs is None:
         return None, {}
     _fold_minor_speakers(ssegs)
-    unknown = ms.UNKNOWN                                       # _merge_speakers.py:45
+    unknown = ms.UNKNOWN
 
     def assign(seg):
         spk = ms.assign_speaker(seg, ssegs)
