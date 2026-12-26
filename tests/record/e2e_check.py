@@ -95,6 +95,7 @@ ROTATION_TOL = 0.5         # spec §4.9.3：格式變更與段落邊界 startedA
 ROTATION_DEBOUNCE = 1.0    # spec §4.9.3：同一路 1 秒內的連續變更只要求第一筆
 # R2（--pause-mute）
 PAUSE_TOL = 0.5            # spec §3.11、§4.18.6：resume.t 與 startedAt、pause.t 與段落結束相差 < 0.5 秒
+SLEEP_TOL = 0.5            # recorder-fixes C-4.1.15：sleepEvents.segmentStartedAt 與段落 startedAt 相差 < 0.5 秒
 MUTE_EDGE = 0.2            # spec §4.17.5：靜音區間兩端各讓 0.2 秒
 MUTE_TIMING_TOL = 0.5      # spec §4.17.8：全 0 區段兩端與事件時刻相差 ≤ 0.5 秒
 CUT_TOL = 1.0              # spec §4.18.6：成品長度與（停止點 − startedAt_1 − pausedTotal）相差 < 1 秒
@@ -663,6 +664,14 @@ def c_video_covers(s, o):
     return abs(vd - ad) < AV_TOL, f"影片軌 {vd:.3f}s、音訊軌 {ad:.3f}s、差 {abs(vd - ad) * 1000:.0f} ms"
 
 
+def sleep_segments(s, recs):
+    """recorder-fixes C-4.1.15：睡醒後開的新段在 recs 的索引（≥ 1）：startedAt 與某筆 sleepEvents.segmentStartedAt 相差
+    < 0.5 秒。沒有 sleepEvents，或 segmentStartedAt 為 null（醒後沒有開新段）的那一筆，不對應任何段落（C-4.1.16）。"""
+    woke = [t for t in (_num(e.get("segmentStartedAt")) for e in (s.meta.get("sleepEvents") or [])) if t is not None]
+    starts = [_num(r.get("startedAt")) for r in recs]
+    return {i for i, st in enumerate(starts) if i and st is not None and any(abs(st - t) < SLEEP_TOL for t in woke)}
+
+
 def c_gap(s, o):
     mf = s.manifest
     recs = mf.get("segments", [])
@@ -673,7 +682,8 @@ def c_gap(s, o):
         durs.append(d)
     pauses, _ = r2_events(s)
     pairs = [(a, b) for a, b in pause_pairs(pauses) if b is not None]
-    gaps, paused_bounds = [], 0
+    slept = sleep_segments(s, recs)
+    gaps, judged, paused_bounds = [], [], 0   # judged：套用 0.5 秒判準的邊界（扣掉睡眠略過的）
     for i in range(len(recs) - 1):
         if durs[i] is None or recs[i].get("startedAt") is None or recs[i + 1].get("startedAt") is None:
             continue
@@ -684,18 +694,23 @@ def c_gap(s, o):
             g -= hit[1] - hit[0]
             paused_bounds += 1
         gaps.append(g)
+        # recorder-fixes C-4.1.15：睡眠邊界（i+1 是睡醒後的新段）與睡眠段落之後的邊界（i 是睡醒後的新段）不套 0.5 秒判準
+        if i + 1 not in slept and i not in slept:
+            judged.append(g)
     if not gaps:
         return True, "只有一段，沒有邊界"
     mx, total = max(gaps), sum(gaps)
     amx = max(abs(g) for g in gaps)
     wall = (mf.get("gapStats") or {}).get("wallClock") or (recs[-1].get("finishedAt") or 0)
-    ok = amx < MAX_GAP  # spec §4.4.3 (a)：max(|g_i|)；負值＝兩段重疊，也要擋
+    ok = max((abs(g) for g in judged), default=0.0) < MAX_GAP  # spec §4.4.3 (a)：max(|g_i|)；負值＝兩段重疊，也要擋
     note = f"max {mx:.3f}s、max|g| {amx:.3f}s、Σ {total:.3f}s"
     if pauses:
         wall -= paused_total(pauses)  # spec §4.18.5：短場次分界改用 wall − pausedTotal
         note += f"（{paused_bounds} 個暫停邊界已扣暫停長度）"
+    if len(judged) < len(gaps):
+        note += f"（{len(gaps) - len(judged)} 個睡眠邊界不套 {MAX_GAP} 秒判準）"
     if wall <= 240:
-        ok = ok and total < MAX_GAP
+        ok = ok and sum(judged) < MAX_GAP
     else:
         note += "（長場次：累積值只報不判）"
     gs = mf.get("gapStats")
@@ -1250,7 +1265,9 @@ def c_segment_cadence(s, o):
 
     提前換段不受此約束（t6 第二輪，缺陷 G）：間隔 < 60.000 − 0.001 秒，且 (1) record.meta.json.audioFormatEvents
     中有任何一筆（任何欄位改變都算，不限 sampleRate）的 t 與 startedAt_{i+1} 相差 < 0.5 秒，或 (2) 第 i 段的
-    finishedAt 是 null（writer 失敗後提前換段）。只用場次內的檔，不看 record.status.json。"""
+    finishedAt 是 null（writer 失敗後提前換段）。只用場次內的檔，不看 record.status.json。
+
+    recorder-fixes C-4.1.15：睡醒後開的新段（見 sleep_segments）與前一段的間隔也不受此約束。"""
     recs = s.manifest.get("segments", [])
     starts = [r.get("startedAt") for r in recs]
     if len(recs) < 2:
@@ -1259,7 +1276,8 @@ def c_segment_cadence(s, o):
         return False, f"有段落的 startedAt 是 null：{starts}"
     changes = [e["t"] for e in (s.meta.get("audioFormatEvents") or []) if isinstance(e.get("t"), (int, float))]
     resumes = [b for _, b in pause_pairs(r2_events(s)[0]) if b is not None]
-    bad, early, resumed = [], 0, 0
+    slept = sleep_segments(s, recs)
+    bad, early, resumed, woke = [], 0, 0, 0
     for i in range(len(starts) - 1):
         d = starts[i + 1] - starts[i]
         if abs(d - SEGMENT_SECONDS) <= CADENCE_TOL:
@@ -1267,15 +1285,19 @@ def c_segment_cadence(s, o):
         if any(abs(starts[i + 1] - t) < PAUSE_TOL for t in resumes):  # spec §4.18.5：暫停後繼續的換段不受 60 秒約束
             resumed += 1
             continue
+        if i + 1 in slept:
+            woke += 1
+            continue
         near_format = any(abs(starts[i + 1] - t) < ROTATION_TOL for t in changes)
         writer_failed = recs[i].get("finishedAt") is None
         if d < SEGMENT_SECONDS - CADENCE_TOL and (near_format or writer_failed):
             early += 1
             continue
         bad.append(f"{recs[i + 1].get('file')} 與前一段間隔 {d:.3f}s")
-    note = "；".join(bad) if bad else f"{len(starts) - 1 - early - resumed} 個定期換段間隔都是 {SEGMENT_SECONDS:.3f}s" + (
+    note = "；".join(bad) if bad else f"{len(starts) - 1 - early - resumed - woke} 個定期換段間隔都是 {SEGMENT_SECONDS:.3f}s" + (
         f"（另有 {early} 個提前換段不計：格式變更或 writer 失敗）" if early else "") + (
-        f"（另有 {resumed} 個暫停後繼續的換段不計）" if resumed else "")
+        f"（另有 {resumed} 個暫停後繼續的換段不計）" if resumed else "") + (
+        f"（另有 {woke} 個睡眠後的換段不計）" if woke else "")
     return not bad, note
 
 
