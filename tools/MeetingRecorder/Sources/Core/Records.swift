@@ -4,6 +4,7 @@
 // 合成的 Codable 對 Optional 用 encodeIfPresent（會省略鍵），所以含 Optional 的型別各自實作 encode(to:)。
 // 例外（spec §3.10、§3.11、§6 第 79 條）：RecordStatus、RecordMeta、GapStats 的 R2 選用欄位 nil 時「省略鍵」，
 // 靠的正是合成 Codable 的 encodeIfPresent——這三個型別不得改成自訂 encode(to:)，否則第一輪的鍵集合會變。
+// RecordWarning 的 clearedAt（recorder-fixes）同樣是 nil 時省略鍵，也不得自訂 encode(to:)。
 import Foundation
 
 enum RecordPhase: String, Codable {
@@ -28,6 +29,23 @@ struct RecordWarning: Codable, Equatable {
     let t: Double
     let kind: WarningKind
     let message: String
+    // ---- recorder-fixes（capture spec §3.2）：解除時的錄製時鐘秒數，只有兩種無聲告警會有；nil 時省略鍵 ----
+    var clearedAt: Double? = nil
+}
+
+/// 還沒解除的告警：告警類而且 clearedAt 為 nil，順序不變。
+func activeAlerts(_ warnings: [RecordWarning]) -> [RecordWarning] {
+    warnings.filter { $0.kind.isAlert && $0.clearedAt == nil }
+}
+
+/// 把同一種、還沒解除的項目標成在 t 解除；已解除的與其他種類不動。
+func clearingWarnings(_ warnings: [RecordWarning], kind: WarningKind, at t: Double) -> [RecordWarning] {
+    warnings.map { w in
+        guard w.kind == kind, w.clearedAt == nil else { return w }
+        var cleared = w
+        cleared.clearedAt = t
+        return cleared
+    }
 }
 
 struct RecordStatus: Codable, Equatable {
@@ -264,6 +282,26 @@ struct RecordMeta: Codable, Equatable {
     var outputLatencies: [OutputLatency]? = nil
     // ---- meeting-speed（spec §3.3、§3.10）：開錄當下的偶數像素畫布尺寸；nil 時省略鍵（舊場次沒有這鍵）----
     var canvasLock: CanvasLock? = nil
+    // ---- recorder-fixes（capture spec §3.2）：錄製中的電腦睡眠；沒睡過為 nil，省略鍵 ----
+    var sleepEvents: [SleepEvent]? = nil
+}
+
+/// recorder-fixes（capture spec §3.2）：record.meta.json 的 sleepEvents 一筆，JSON 鍵恰為 4 個；
+/// segmentStartedAt 為 nil（醒後到停止都沒有開新段）時寫 null，所以自訂 encode。
+struct SleepEvent: Codable, Equatable {
+    var t: Double
+    var sleepSeconds: Double
+    var wallClock: String
+    var segmentStartedAt: Double?
+
+    enum CodingKeys: String, CodingKey { case t, sleepSeconds, wallClock, segmentStartedAt }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(t, forKey: .t)
+        try c.encode(sleepSeconds, forKey: .sleepSeconds)
+        try c.encode(wallClock, forKey: .wallClock)
+        try c.encode(segmentStartedAt, forKey: .segmentStartedAt)
+    }
 }
 
 /// meeting-speed spec §3.3、§3.10：record.meta.json 的 canvasLock，JSON 鍵恰為 width、height。

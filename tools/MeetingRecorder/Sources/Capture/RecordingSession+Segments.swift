@@ -38,7 +38,7 @@ extension RecordingSession {
             candidate = nextBoundary
         case .first, .writerFailure, .resume:
             candidate = lastSegmentStart.isValid && CMTimeCompare(start, lastSegmentStart) < 0 ? lastSegmentStart : start
-        case .formatChange, .outputDeviceChange:
+        case .formatChange, .outputDeviceChange, .sleep:
             candidate = start
         }
         if candidate.isValid, abs(candidate.seconds - seconds) < 1e-6 { return candidate }
