@@ -12,6 +12,16 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFSchedulerWakeClearedByOtherSwitch", testRFSchedulerWakeClearedByOtherSwitch),
     ("testRFAudioLagBehind", testRFAudioLagBehind),
     ("testRFAudioLagRecovers", testRFAudioLagRecovers),
+    ("testRFAudioLagQueuedBeforeWake", testRFAudioLagQueuedBeforeWake),
+    ("testRFAudioLagQueuedBacklogOverOneSecond", testRFAudioLagQueuedBacklogOverOneSecond),
+    ("testRFAudioLagSecondSleepAddsUp", testRFAudioLagSecondSleepAddsUp),
+    ("testRFAudioLagTwoWakesBeforeAudio", testRFAudioLagTwoWakesBeforeAudio),
+    ("testRFAudioLagSecondSleepAfterLateFirst", testRFAudioLagSecondSleepAfterLateFirst),
+    ("testRFAudioLagSecondSleepNoOverlap", testRFAudioLagSecondSleepNoOverlap),
+    ("testRFAudioLagCongestionRecovers", testRFAudioLagCongestionRecovers),
+    ("testRFAudioLagThresholdEdges", testRFAudioLagThresholdEdges),
+    ("testRFSleepLedgerTwoSleepsOneSegment", testRFSleepLedgerTwoSleepsOneSegment),
+    ("testRFSleepLedgerRounding", testRFSleepLedgerRounding),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
     ("testRFSleepLedger", testRFSleepLedger),
@@ -186,6 +196,164 @@ func testRFAudioLagRecovers() throws {
     mrtNear(b.offset(.system, end: 101.02, arrival: 101.07), 0, tol: 1e-9, "恢復後維持 0")
 }
 
+/// 一個 20 毫秒的聲音緩衝經過補正的結果。real＝它真正的結束時刻；start、end＝補正後的起訖。
+struct RFHeard {
+    let real: Double, offset: Double, start: Double, end: Double
+}
+
+/// 連續餵 count 個 20 毫秒的緩衝。第 1 個的真正結束時刻是 real，時間戳比真正時刻晚 behind 秒；
+/// 平時在真正結束後 0.05 秒送達；notBefore 是最早的送達時刻（睡前排隊、壅塞後一次送達）。
+func mrtRFHear(_ c: inout AudioLagCorrector, _ s: AudioSource = .system, real: Double, count: Int, behind: Double = 0,
+               notBefore: Double = 0) -> [RFHeard] {
+    (0..<count).map { i in
+        let r = real + Double(i) * 0.02
+        let end = r - behind
+        let offset = c.offset(s, end: end, arrival: max(r + 0.05, notBefore))
+        return RFHeard(real: r, offset: offset, start: end + offset - 0.02, end: end + offset)
+    }
+}
+
+/// 補正後每個緩衝都不得早於前一個的結尾；只報第一處。
+func mrtRFNoOverlap(_ heard: [RFHeard], _ msg: String, line: UInt = #line) {
+    for (a, b) in zip(heard, heard.dropFirst()) where b.start < a.end - 1e-6 {
+        mrtFail("\(msg)：前一個補正後到 \(a.end)，下一個從 \(b.start) 開始，倒退 \(a.end - b.start) 秒", file: #fileID, line: line)
+        return
+    }
+}
+
+// C-4.1.6：睡前已排隊的緩衝醒後才處理，不得讓醒後檢查提早結束
+func testRFAudioLagQueuedBeforeWake() throws {
+    for s in [AudioSource.system, .mic] {
+        var c = AudioLagCorrector()
+        var heard = mrtRFHear(&c, s, real: 99.02, count: 45)                             // 到 99.90
+        c.wake(at: 100)
+        let queued = mrtRFHear(&c, s, real: 99.92, count: 4, notBefore: 100.0)           // 到 99.98
+        mrtExpect(queued.allSatisfy { $0.offset == 0 }, "\(s)：排隊的緩衝時間戳正確，不補正")
+        let after = mrtRFHear(&c, s, real: 100.02, count: 100, behind: 11)
+        mrtExpect(after.allSatisfy { abs($0.offset - 11) <= 0.01 }, "\(s)：之後真的落後 11 秒，每個都要補 11 秒")
+        heard += queued + after
+        mrtRFNoOverlap(heard, "\(s)")
+    }
+}
+
+// C-4.1.6：同上，但睡前積了 1.5 秒的緩衝。積壓中的緩衝要不要補，規格沒有寫，這裡只驗之後真的落後的聲音
+func testRFAudioLagQueuedBacklogOverOneSecond() throws {
+    var c = AudioLagCorrector()
+    _ = mrtRFHear(&c, real: 97.50, count: 50)                                            // 到 98.48
+    c.wake(at: 100)
+    _ = mrtRFHear(&c, real: 98.50, count: 75, notBefore: 100.01)                         // 到 99.98，全都早於 D
+    let after = mrtRFHear(&c, real: 100.02, count: 100, behind: 11)
+    mrtNear(after.first?.offset, 11, tol: 0.01, "積壓的緩衝都早於 D，不得結束醒後檢查：第一個落後的聲音要補 11 秒")
+    mrtNear(after.last?.offset, 11, tol: 0.01, "2 秒後仍要補 11 秒")
+}
+
+// C-4.1.6：第一次已補正 11 秒，又睡一次，時間戳再多落後 5 秒
+func testRFAudioLagSecondSleepAddsUp() throws {
+    var c = AudioLagCorrector()
+    var heard = mrtRFHear(&c, real: 99.00, count: 50)                                    // 到 99.98
+    c.wake(at: 100)
+    let first = mrtRFHear(&c, real: 100.02, count: 200, behind: 11)                      // 到 104.00
+    mrtExpect(first.allSatisfy { abs($0.offset - 11) <= 0.01 }, "前提：第一次補 11 秒")
+    c.wake(at: 104.06)
+    let queued = mrtRFHear(&c, real: 104.02, count: 2, behind: 11, notBefore: 104.06)    // 第二次睡前排隊的
+    mrtExpect(queued.allSatisfy { abs($0.offset - 11) <= 0.01 }, "第二次睡前排隊的緩衝照第一次的補正")
+    let second = mrtRFHear(&c, real: 104.08, count: 200, behind: 16)
+    mrtExpect(second.allSatisfy { abs($0.offset - 16) <= 0.01 }, "第二次之後總共補 16 秒，不是 5 秒或 27 秒")
+    heard += first + queued + second
+    mrtRFNoOverlap(heard, "連續睡兩次")
+}
+
+// C-4.1.6：第一次睡醒後還沒有新的聲音就又睡了
+func testRFAudioLagTwoWakesBeforeAudio() throws {
+    var c = AudioLagCorrector()
+    var heard = mrtRFHear(&c, real: 99.00, count: 48)                                    // 到 99.94
+    c.wake(at: 100)
+    let queued = mrtRFHear(&c, real: 99.96, count: 2, notBefore: 100.0)                  // 到 99.98
+    c.wake(at: 100.5)
+    let after = mrtRFHear(&c, real: 100.52, count: 100, behind: 16)
+    mrtExpect(after.allSatisfy { abs($0.offset - 16) <= 0.01 }, "兩次睡眠一起補 16 秒")
+    heard += queued + after
+    mrtRFNoOverlap(heard, "兩次睡眠之間沒有新的聲音")
+}
+
+/// 第一次醒後的第一個聲音晚了 0.3 秒才送達（之後恢復平時的 0.05 秒）；回傳睡前與第一次醒後（到 104.00）的聲音。
+func mrtRFLateFirst(_ c: inout AudioLagCorrector) -> [RFHeard] {
+    var heard = mrtRFHear(&c, real: 99.00, count: 50)
+    c.wake(at: 100)
+    heard += mrtRFHear(&c, real: 100.02, count: 1, behind: 11, notBefore: 100.32)
+    heard += mrtRFHear(&c, real: 100.04, count: 199, behind: 11, notBefore: 100.32)
+    return heard
+}
+
+// C-4.1.6、C-4.1.17：第一次補得略多時，第二次睡前排隊的緩衝不得讓檢查提早結束；剩餘落後以 0.3 秒為限
+func testRFAudioLagSecondSleepAfterLateFirst() throws {
+    var c = AudioLagCorrector()
+    let first = mrtRFLateFirst(&c)
+    mrtNear(first.last?.offset, 11, tol: 0.3, "前提：第一次的補正與真正落後相差在 0.3 秒內")
+    c.wake(at: 104.06)
+    _ = mrtRFHear(&c, real: 104.02, count: 2, behind: 11, notBefore: 104.06)
+    let second = mrtRFHear(&c, real: 104.08, count: 100, behind: 16)
+    mrtNear(second.first?.offset, 16, tol: 0.3, "第二次總共要補 16 秒")
+    mrtNear(second.last?.offset, 16, tol: 0.3, "2 秒後仍要補 16 秒")
+}
+
+// 派工要求（規格沒有明文）：又睡一次後的補正不得倒退到與前一個緩衝重疊；這裡沒有排隊的緩衝
+func testRFAudioLagSecondSleepNoOverlap() throws {
+    var c = AudioLagCorrector()
+    var heard = mrtRFLateFirst(&c)
+    c.wake(at: 104.06)
+    let second = mrtRFHear(&c, real: 104.08, count: 100, behind: 16)
+    mrtNear(second.first?.offset, 16, tol: 0.3, "第二次總共要補 16 秒")
+    heard = Array(heard.suffix(1)) + second
+    mrtRFNoOverlap(heard, "第二次睡眠前後")
+}
+
+// C-4.1.7：醒後一時壅塞。壅塞中會不會誤補，規格沒有寫；只驗恢復後回到 0，而且不影響下一次睡眠
+func testRFAudioLagCongestionRecovers() throws {
+    var c = AudioLagCorrector()
+    _ = mrtRFHear(&c, real: 99.00, count: 50)
+    c.wake(at: 100)
+    _ = mrtRFHear(&c, real: 100.02, count: 100, notBefore: 102.05)                       // 積了 2 秒，一次送達
+    let normal = mrtRFHear(&c, real: 102.02, count: 100)                                 // 到 104.00
+    mrtExpect(normal.allSatisfy { $0.offset == 0 }, "送達恢復正常後不得留下補正")
+    mrtRFNoOverlap(normal, "恢復之後")
+    c.wake(at: 104.06)
+    let slept = mrtRFHear(&c, real: 104.08, count: 100, behind: 11)
+    mrtExpect(slept.allSatisfy { abs($0.offset - 11) <= 0.01 }, "下一次睡眠仍照平時的延遲補 11 秒")
+
+    var small = AudioLagCorrector()
+    _ = mrtRFHear(&small, real: 99.00, count: 50)
+    small.wake(at: 100)
+    let brief = mrtRFHear(&small, real: 100.02, count: 45, notBefore: 100.92)            // 最多晚 0.9 秒
+    mrtExpect(brief.allSatisfy { $0.offset == 0 }, "壅塞不到 1 秒不補正")
+}
+
+// C-4.1.6、C-4.1.7 的門檻邊界。平時延遲取 0、數字取二進位能整除的值，避免把浮點誤差當成邊界
+func testRFAudioLagThresholdEdges() throws {
+    func woken() -> AudioLagCorrector {
+        var c = AudioLagCorrector()
+        _ = c.offset(.system, end: 99.5, arrival: 99.5)
+        c.wake(at: 100)
+        return c
+    }
+    var exact = woken()
+    mrtEqual(exact.offset(.system, end: 99, arrival: 100), 0, "落後恰 1.0 秒：沒有超過門檻，不補正")
+    var over = woken()
+    mrtNear(over.offset(.system, end: 98.999, arrival: 100), 1.001, tol: 1e-6, "落後 1.001 秒：補正")
+
+    /// 已補 1.5 秒，而且醒後檢查已結束（檢查中會照當下的落後重算，不是這裡要驗的邊界）。
+    func corrected() -> AudioLagCorrector {
+        var c = woken()
+        mrtNear(c.offset(.system, end: 98.5, arrival: 100), 1.5, tol: 1e-9, "前提：補 1.5 秒")
+        mrtNear(c.offset(.system, end: 98.75, arrival: 100.25), 1.5, tol: 1e-9, "前提：持續套用")
+        return c
+    }
+    var below = corrected()
+    mrtNear(below.offset(.system, end: 99.499, arrival: 100.5), 1.5, tol: 1e-9, "補正後超前 0.499 秒：仍套用")
+    var at = corrected()
+    mrtEqual(at.offset(.system, end: 99.5, arrival: 100.5), 0, "補正後超前恰 0.5 秒：回到 0")
+}
+
 // C-4.1.8
 func testRFRetimedAudioSample() throws {
     let cases: [(String, CMSampleBuffer?)] = [
@@ -250,6 +418,64 @@ func testRFSleepLedger() throws {
     l.add(at: 300, seconds: 22, wallClock: w1)
     mrtEqual(l.takeAtStop(), SleepEvent(t: 300, sleepSeconds: 22, wallClock: w1, segmentStartedAt: nil), "沒開成新段就停止")
     mrtEqual(l.takeAtStop(), nil, "只補一筆")
+}
+
+// C-4.1.4、C-4.1.10：第一次還沒換段又睡一次，排程器與帳要對得起來——只換一段、只記一筆
+func testRFSleepLedgerTwoSleepsOneSegment() throws {
+    let w1 = "2026-12-26T10:00:00+08:00", w2 = "2026-12-26T10:00:30+08:00"
+    var s = mrtRFScheduler()
+    var l = SleepLedger()
+    var events: [SleepEvent] = []
+    func feed(_ e: SchedulerEvent) {
+        for case let .open(_, _, boundary) in s.handle(e) {
+            if let event = l.take(segmentStartedAt: boundary) { events.append(event) }
+        }
+    }
+    l.add(at: 30, seconds: 22, wallClock: w1)
+    feed(.wake(at: 30))
+    feed(mrtS(.system, 29.96, 29.98))                 // 第一次睡前排隊的
+    l.add(at: 30.5, seconds: 8.5, wallClock: w2)
+    feed(.wake(at: 30.5))
+    feed(mrtS(.mic, 30.25, 30.27))                    // 兩次睡眠之間的：早於較晚的 D
+    mrtEqual(events, [], "還沒換段，不記")
+    feed(mrtS(.video, 30.75, 30.75))
+    feed(mrtS(.system, 31, 31.02))
+    mrtEqual(events, [SleepEvent(t: 30.5, sleepSeconds: 30.5, wallClock: w2, segmentStartedAt: 30.75)], "合併成一筆")
+    mrtEqual(l.takeAtStop(), nil, "停止時不再補")
+
+    // 第一次已記帳後再睡：各記各的，秒數不得帶到下一筆
+    l.add(at: 40, seconds: 5, wallClock: w1)
+    feed(.wake(at: 40))
+    feed(mrtS(.video, 40.25, 40.25))
+    mrtEqual(events.count, 2)
+    mrtEqual(events.last, SleepEvent(t: 40, sleepSeconds: 5, wallClock: w1, segmentStartedAt: 40.25), "第二筆只算第二次")
+}
+
+// C-4.1.10、§3.2：D 與段起點在 3 位小數的邊界；段起點照錄製實例的寫法先捨入再交給 take
+func testRFSleepLedgerRounding() throws {
+    let w = "2026-12-26T10:00:00+08:00"
+    func ms(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+    var lost: [Double] = [], early: [Double] = [], reversed: [Double] = []
+    for base in [0.0, 100.0, 35_999.0] {
+        for i in 0..<4000 {
+            let d = base + Double(i) * 0.00025           // 涵蓋恰在 0.5 毫秒的值
+            var l = SleepLedger()
+            l.add(at: d, seconds: 22, wallClock: w)
+            if l.take(segmentStartedAt: ms(d) - 0.001) != nil { early.append(d) }
+            guard let e = l.take(segmentStartedAt: ms(d)) else { lost.append(d); continue }
+            if let started = e.segmentStartedAt, started < e.t { reversed.append(d) }
+        }
+    }
+    mrtExpect(lost.isEmpty, "段起點恰等於 D 時不得因捨入漏記：\(lost.prefix(3))")
+    mrtExpect(early.isEmpty, "早 1 毫秒的段落不得記帳：\(early.prefix(3))")
+    mrtExpect(reversed.isEmpty, "寫出的 segmentStartedAt 不得早於 t：\(reversed.prefix(3))")
+
+    var l = SleepLedger()
+    l.add(at: 100, seconds: 0.54, wallClock: w)
+    l.add(at: 100.12345, seconds: 0.54, wallClock: w)
+    let e = l.take(segmentStartedAt: 100.2)
+    mrtNear(e?.t, 100.123, tol: 1e-9, "t 取 3 位小數")
+    mrtNear(e?.sleepSeconds, 1.1, tol: 1e-9, "先累加再捨入到 1 位（1.08 → 1.1，不是 0.5＋0.5）")
 }
 
 // C-4.1.13

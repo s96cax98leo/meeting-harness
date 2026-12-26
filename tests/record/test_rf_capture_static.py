@@ -206,6 +206,42 @@ class SleepStatic(RFStatic):
         self.assert_re(code, r"\.offset\(", "應以 AudioLagCorrector.offset 算出要補的秒數")
         self.assert_has("retimedAudioSample(", code, "落後時應以 retimedAudioSample 補正時間戳")
 
+    # C-4.1.18、C-4.1.19：一醒來就停止時，睡眠發生在停止之前，要先記帳
+    def test_notice_sleep_before_stopping(self):
+        stop = r2.body(self, r2.code(self, SESSION), "requestStop", where=SESSION.name)
+        sets = [m.start() for m in re.finditer(r"\bstopping\s*=\s*true\b", stop)]
+        self.assertEqual(len(sets), 1, "requestStop 應恰一處設定 stopping = true")
+        calls = [m.start() for m in re.finditer(r"\bnoticeSleep\(\)", stop[:sets[0]])]
+        self.assertTrue(calls, "stopping = true 之前應先呼叫 noticeSleep()")
+        self.assertEqual(enclosing_headers(stop, calls[-1]), [], "noticeSleep() 不得放在條件區塊裡：每一種停止來源都要檢查")
+        self.assertEqual(len(re.findall(r"\bstopping\s*=\s*true\b", self.session_code())), 1,
+                         "不得有別處繞過 requestStop 直接設定 stopping")
+
+    # C-4.1.18；暫停中睡過，繼續之後聲音一樣可能落後（C-4.1.6）
+    def test_paused_sleep_rechecks_audio_only(self):
+        notice = r2.body(self, r2.code(self, SLEEP), "noticeSleep", where=SLEEP.name)
+        leave = [m for m in re.finditer(r"\bguard\b([^{}]*)\belse\s*\{\s*return\s*\}", notice)
+                 if re.search(r"!\s*(?:self\.)?gate\.paused\b", m.group(1))]
+        self.assertEqual(len(leave), 1, "noticeSleep 應有恰一個 guard 在暫停中離開")
+        self.assert_no_re(leave[0].group(1), r"\|\|", "暫停中、停止中任一成立都要離開")
+        before, after = notice[:leave[0].start()], notice[leave[0].end():]
+        wake = re.search(r"\baudioLag\.wake\(at:", before)
+        self.assertIsNotNone(wake, "暫停中也要重新檢查聲音時間戳：audioLag.wake(at: 應在離開之前")
+        self.assertEqual(enclosing_headers(notice, wake.start()), [], "audioLag.wake(at: 不得放在條件區塊裡")
+        for call, what in ((".add(at:", "記帳"), (".wake(at: host))", "換段")):
+            self.assert_has(call, after, f"沒有暫停時才{what}")
+        for bad, what in ((r"\bsleepLedger\b", "記帳"), (r"\bdispatch\(", "換段"),
+                          (r"\brecordSleepEvent\(|\bsleepEvents\b", "寫紀錄"), (r"\bNotifier\b|\bsleepNotificationText\(", "通知")):
+            self.assert_no_re(before, bad, f"暫停中不得{what}")
+        # 暫停中的 sample 也要經過補正，檢查才會真的發生
+        audio = [b for b in blocks_after(r2.body(self, r2.code(self, SESSION), "stream", must="ingest(", where=SESSION.name),
+                                         r"\bq\.async\s*\{") if "onAudio(" in b]
+        self.assertEqual(len(audio), 1, "聲音應只有一條處理路徑")
+        r2.assert_in_order(self, audio[0], ["noticeSleep(", "correctedAudio(", "ingest("], "聲音回呼在 q 上的區塊")
+        self.assert_no_re(audio[0][:audio[0].find("correctedAudio(")], r"\bpaused\b|\bgate\b", "補正之前不得因暫停而離開")
+        corrected = r2.body(self, r2.code(self, SLEEP), "correctedAudio", where=SLEEP.name)
+        self.assert_no_re(corrected, r"\bpaused\b|\bgate\b", "補正不得因暫停而略過")
+
 
 class StartGateStatic(RFStatic):
     GATE = r"\bstream\s*[!=]==\s*(?:self\.)?(\w+)"
@@ -276,6 +312,80 @@ class StartGateStatic(RFStatic):
         accept, _, _ = self.accept_code(name)
         self.assert_re(accept, r"\b" + kept.group(1) + r"\b", "採用時應檢查這條 stream 是否已經中斷")
         self.assert_re(accept, r"didStopWithError:|requestStop\(", "採用時應補走原本的中斷流程")
+
+    def early_frame(self):
+        """採用前保留畫面的變數名，與畫面回呼裡「沒被採用」那個分支的內容。"""
+        code = r2.code(self, SESSION)
+        m = re.search(r"\bvar\s+(\w+)\s*:\s*\(\s*stream:\s*SCStream\s*,\s*sample:\s*CMSampleBuffer\s*\)\?", code)
+        self.assertIsNotNone(m, "應有一個變數保留採用前最後一個畫面，連同它來自哪一條 stream")
+        screen = [b for b in self.callback_blocks() if "onScreen(" in b]
+        self.assertEqual(len(screen), 1, "畫面應只有一條處理路徑")
+        branch = re.search(r"\bguard\s+stream\s*===\s*(?:self\.)?\w+\s+else\s*\{(.*?)\n\s*return\b", screen[0], re.S)
+        self.assertIsNotNone(branch, "沒被採用的 stream 應在 guard 的 else 分支處理後離開")
+        return code, m.group(1), branch.group(1)
+
+    # ADR adr-rf-failed-start〈後果〉實作時補充：採用前最後一個完整畫面
+    def test_early_frame_kept_and_written(self):
+        code, name, branch = self.early_frame()
+        self.assert_re(branch, r"\bif\b[^{}]*\bwritable\b[^{}]*\{\s*(?:self\.)?" + name + r"\s*=\s*\(\s*stream\s*,\s*sb\s*\)",
+                       "只保留完整（可寫入）的畫面，後到的蓋掉先到的")
+        self.assert_no_re(branch, name + r"\s*==\s*nil", "要留最後一個，不是第一個")
+        self.assert_re(code, r"\blet\s+writable\s*=\s*st\s*==\s*\.complete\b", "writable 應只含 complete 的畫面")
+        adopt = r2.body(self, code, "adoptStream", where=SESSION.name)
+        self.assert_re(adopt, r"\b" + name + r"\b[^\n]*\.stream\s*===", "只寫採用的那一條 stream 送來的畫面")
+        self.assert_re(adopt, r"\b" + name + r"\s*=\s*nil\b", "採用後應清掉保留的畫面")
+        r2.assert_in_order(self, adopt, ["CMClockGetHostTimeClock()", "retimedVideoSample(", "ingest("], "adoptStream 本體")
+        clock = re.search(r"\blet\s+(\w+)\s*=\s*CMClockGetTime\(CMClockGetHostTimeClock\(\)\)", adopt)
+        self.assertIsNotNone(clock, "應以採用當下的時間重新打戳")
+        now = clock.group(1)
+        self.assert_re(call_text(adopt, adopt.find("retimedVideoSample(")), r"\bpts:\s*" + now + r"\b", "重新打戳應用採用當下的時間")
+        write = call_text(adopt, adopt.find("ingest("))
+        self.assert_re(write, r"\btrack:\s*\.video\b", "應寫進影片軌")
+        self.assert_re(write, r"\bstart:\s*" + now + r"\s*,\s*end:\s*" + now + r"\b", "寫入的時間應與重新打戳的時間相同")
+
+    # C-4.2.2：採用前只留在記憶體；開錄失敗時不得建檔
+    def test_no_file_before_adopt(self):
+        code, name, branch = self.early_frame()
+        # write( 只指寫進段落的那個函式，不含寫 pid 檔的 .write(to:
+        opens = r"(?<![\w.])(?:self\.)?(?:ingest|startNewSegment|openSegment|write|dispatch|SegmentWriter)\("
+        self.assert_no_re(branch, opens, "採用前的畫面不得寫檔")
+        _, before, _ = self.accept_code("activeStream")
+        self.assert_no_re(before, opens, "startCapture() 成功之前（含兩次都失敗）不得開段")
+        fail = r2.body(self, code, "fail", must="exit(", where=SESSION.name)
+        self.assert_no_re(fail, opens + r"|\b" + name + r"\b", "開錄失敗時不得寫出保留的畫面")
+        start = r2.body(self, code, "start", must="startCapture()", where=SESSION.name)
+        failed = blocks_after(start, r"\bcatch\s*\{")
+        self.assertTrue(any("startCapture 失敗" in b and re.search(r"\bfail\(code:\s*5\b", b) for b in failed),
+                        "第二次 startCapture() 失敗應以結束碼 5 離開")
+        for b in failed:
+            self.assert_no_re(b, opens + r"|\badoptStream\(", "startCapture() 失敗的分支不得採用 stream 或開段")
+        self.assertEqual(len(re.findall(r"(?<!func )\badoptStream\(", self.session_code())), 1, "只有開錄成功後一處採用 stream")
+        # 保留的畫面只有一處取用，建 writer 只有 openSegment 一處
+        funcs = sr.swift_functions(code)
+        users = sorted(n for n, bs in funcs.items() for b in bs if re.search(r"\b" + name + r"\b", b))
+        self.assertEqual(users, ["adoptStream", "stream"], "保留的畫面只由回呼存入、由 adoptStream 取用")
+        makers = sorted(n for n, bs in sr.swift_functions(self.session_code()).items() for b in bs if "SegmentWriter(" in b)
+        self.assertEqual(makers, ["openSegment"], "只有 openSegment 建 writer")
+
+    # C-4.2.3：採用時補走中斷流程後，start() 後半不得把停止蓋掉
+    def test_stopping_not_overwritten_by_start(self):
+        code = self.session_code()
+        start = r2.body(self, r2.code(self, SESSION), "start", must="startCapture()", where=SESSION.name)
+        leave = r"\s*guard\s+!\s*(?:self\.)?stopping\s+else\s*\{\s*return\s*\}"
+        blocks = blocks_after(start, r"\bq\.sync\s*\{")
+        recording = [b for b in blocks if re.search(r"\bphase\s*=\s*\.recording\b", b)]
+        self.assertEqual(len(recording), 1, "start() 應有恰一個 q.sync 區塊寫「錄製中」")
+        self.assertTrue(re.match(leave, recording[0]), "寫「錄製中」之前應先確認不在停止中")
+        self.assert_has("controlEnabled = true", recording[0], "停止中也不得開放控制")
+        self.assertEqual(len(re.findall(r"\bphase\s*=\s*\.recording\b", code)), 1, "不得有別處把狀態寫回「錄製中」")
+        timers = [b for b in blocks if "repeating(" in b]
+        self.assertTrue(timers, "start() 應在 q.sync 區塊裡啟動計時器")
+        for b in timers:
+            self.assertTrue(re.match(leave, b), "啟動計時器之前應先確認不在停止中")
+        self.assertEqual(sum(b.count("repeating(") for b in timers), len(re.findall(r"(?<!func )\brepeating\(", code)),
+                         "不得有別處啟動計時器")
+        # 採用發生在兩個區塊之前，停止流程才會先排進 q
+        self.assertLess(start.find("adoptStream("), start.find("phase = .recording"), "先採用、再寫「錄製中」")
 
 
 class SilenceStatic(RFStatic):
