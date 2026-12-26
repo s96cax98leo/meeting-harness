@@ -23,7 +23,19 @@ extension RecordingSession {
     /// 排程器換上新的 prev 時，1 秒後送 prevTimeout（R2 的 1 秒收尾；prev 已被收掉時排程器回 []）。
     func armPrevTimeout(since before: Int?) {
         guard let p = scheduler.prev, p != before else { return }
-        q.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.dispatch(.prevTimeout(segment: p)) }
+        schedulePrevTimeout(p)
+    }
+
+    /// 還有先留著的聲音時舊段再等 1 秒（最多留 audioHoldMaxSeconds）：放出的可能屬於舊段（C-4.1.21）。
+    private func schedulePrevTimeout(_ p: Int) {
+        q.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            if self.scheduler.prev == p, self.audioHold.earliestStart != nil {
+                self.schedulePrevTimeout(p)
+            } else {
+                self.dispatch(.prevTimeout(segment: p))
+            }
+        }
     }
 
     func write(_ sb: CMSampleBuffer, track: SegmentTrack, to seg: SegmentWriter) {
@@ -42,6 +54,8 @@ extension RecordingSession {
             candidate = start
         }
         if candidate.isValid, abs(candidate.seconds - seconds) < 1e-6 { return candidate }
+        // 起點提早到還留著的聲音（C-4.1.21）：不是任何已交進來的 sample 的 PTS，直接以秒數換算
+        if audioHold.earliestStart != nil, seconds < start.seconds { return CMTime(seconds: seconds, preferredTimescale: 1_000_000_000) }
         log.line("⚠ 換段邊界對不上 sample 時鐘（\(String(format: "%.6f", seconds)) 秒），以秒數換算")
         return CMTime(seconds: seconds, preferredTimescale: start.isValid ? start.timescale : 1_000_000_000)
     }

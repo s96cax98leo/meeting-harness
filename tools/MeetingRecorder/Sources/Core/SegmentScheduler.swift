@@ -31,6 +31,8 @@ struct SegmentScheduler {
     private(set) var gate = PauseGate()
     /// 睡醒後還沒換段：第一個 start ≥ 這個時刻的 sample 開新段；任何原因開的新段邊界 ≥ 它就清掉。
     private(set) var wakePoint: Double?
+    /// 醒後先留著、還沒交進來的聲音最早的起點（AudioHold.earliestStart）；每個 sample 之前由呼叫端更新。
+    var heldAudioStart: Double?
 
     /// 已處理 sample 的最大 end（prevOnly、drop 不更新；spec §4.18.2）。
     private var maxEnd: Double?
@@ -109,12 +111,13 @@ struct SegmentScheduler {
                                    switchOnNextSample: switchOnNextSample) {
             // 第一段：第一個 sample 的起點；writer 失敗後：下一個 sample 的起點，但不早於上一段起點；
             // 繼續：第一個起點 ≥ 停止點 E 的 sample。
-            let b = lastSegmentStart.map { max($0, start) } ?? start
+            let from = includingHeldAudio(start, notBefore: route == .resumeBoundary ? gate.cutPoint : wakePoint)
+            let b = lastSegmentStart.map { max($0, from) } ?? from
             actions += openSegment(boundary: b, reason: reason)
             if route == .resumeBoundary { gate = segmentOpened(gate) }
         } else if let w = wakePoint, start >= w {
             // 睡醒後第一個起點 ≥ D 的 sample：優先於格式變更、輸出裝置變更與定期換段
-            actions += openSegment(boundary: start, reason: .sleep)
+            actions += openSegment(boundary: includingHeldAudio(start, notBefore: w), reason: .sleep)
         } else if formatChanged, let cs = currentStart, formatSwitchAllowed(track, at: start), start > cs {
             // 格式變更提前換段：以第一個新格式 sample 的起點為邊界（design §7.5）
             actions += openSegment(boundary: start, reason: .formatChange)
@@ -144,6 +147,13 @@ struct SegmentScheduler {
             actions.append(.drop(track: track))
         }
         return actions
+    }
+
+    /// 醒後（或繼續後）的新段由別路先開時，起點提早到還留著的聲音，放出時才寫得進新段（C-4.1.21）；
+    /// 不早於 floor（D 或停止點 E），沒有 floor 時不提早。之後補正也不影響對齊：聲音相對段起點的位移會保留。
+    private func includingHeldAudio(_ start: Double, notBefore floor: Double?) -> Double {
+        guard let held = heldAudioStart, let floor else { return start }
+        return min(start, max(held, floor))
     }
 
     /// 開新段：目前段（若有）轉成 prev（原本的 prev 先收掉）；回傳 finish（若有）與 open。

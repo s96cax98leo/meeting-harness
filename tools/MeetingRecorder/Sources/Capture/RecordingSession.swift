@@ -479,6 +479,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         let curBefore = scheduler.current
         let prevBefore = scheduler.prev
         var next = scheduler
+        next.heldAudioStart = audioHold.earliestStart
         let actions = next.handle(event)
         if stopping, curBefore == nil, actions.contains(where: { if case .open = $0 { return true } else { return false } }) {
             // 停止中、沒有目前段：R2 不換段也不寫（停止前 writer 失敗或開段失敗），所以不採用這次的開段
@@ -672,6 +673,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     /// resume 事件的 t＝新段 startedAt，所以等開段時才記（resumedSegmentOpened）；狀態檔先反映「沒在暫停」。
     private func resumeRecording() {
         guard gate.paused else { return }
+        releaseHeldAudio()      // 暫停中送達的，要在還暫停時交給閘門，不得寫進繼續後的新段
         dispatch(.resume)
         sysSilence.reset()
         micSilence.reset()
@@ -740,6 +742,9 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     /// 已在停止中時：收尾中（phase=finalizing）再收到停止訊號＝取消收尾（spec §4.28.6、§4.41.6）；
     /// 收尾前的停止階段與內部來源（磁碟、串流、寫檔失敗）的重複呼叫則略過。
     func requestStop(fromSignal: Bool = false) {
+        // 先留著的聲音屬於停止之前，要先寫，停止點 E 才算得到（C-4.1.21）。寫的時候段落又連續失敗會先走完一次
+        // requestStop，所以放在「已在停止中」的判斷之前。
+        if !stopping { releaseHeldAudio() }
         if stopping {
             if fromSignal, let runner = finalizeRunner {
                 log.line("● 收尾中再收到停止訊號：取消收尾")
