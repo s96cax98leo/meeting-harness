@@ -40,6 +40,7 @@ struct SegmentScheduler {
     private var everOpened = false
     private var switchOnNextSample = false            // writer 失敗：以下一個 sample 開新段
     private var outputDeviceChangePending = false     // 輸出裝置變更：以下一個 sample 開新段（R3-D9）
+    private var outputDeviceChangeFrom = -Double.infinity   // 等留著的聲音放出時，之前的內容不觸發這次換段
     private var currentStart: Double?
     private var currentHasContent = false
     private var lastSegmentStart: Double?
@@ -105,6 +106,8 @@ struct SegmentScheduler {
             break
         }
         if end > (maxEnd ?? -Double.infinity) { maxEnd = end }
+        // 還有留著的聲音時先不因輸出裝置變更換段：再換一次就會收掉它們所屬的舊段（C-4.1.21；最多留 audioHoldMaxSeconds）
+        if outputDeviceChangePending, heldAudioStart != nil { outputDeviceChangeFrom = maxEnd ?? start }
 
         var actions: [SchedulerAction] = []
         if let reason = openReason(route: route, hasCurrent: current != nil, everOpened: everOpened,
@@ -121,7 +124,7 @@ struct SegmentScheduler {
         } else if formatChanged, let cs = currentStart, formatSwitchAllowed(track, at: start), start > cs {
             // 格式變更提前換段：以第一個新格式 sample 的起點為邊界（design §7.5）
             actions += openSegment(boundary: start, reason: .formatChange)
-        } else if outputDeviceChangePending, let cs = currentStart, start >= cs {
+        } else if outputDeviceChangePending, heldAudioStart == nil, let cs = currentStart, start >= max(cs, outputDeviceChangeFrom) {
             // 輸出裝置變更：下一個 sample 提前換段（R3-D9）
             actions += openSegment(boundary: max(start, cs), reason: .outputDeviceChange)
         } else if let nb = nextBoundary, start >= nb || end > nb {
@@ -161,6 +164,7 @@ struct SegmentScheduler {
         var actions: [SchedulerAction] = []
         switchOnNextSample = false
         outputDeviceChangePending = false
+        outputDeviceChangeFrom = -Double.infinity
         if let w = wakePoint, b >= w { wakePoint = nil }
         if let old = current {
             if let p = prev { actions.append(.finish(segment: p)) }
@@ -208,6 +212,7 @@ struct SegmentScheduler {
         nextBoundary = nil
         switchOnNextSample = false
         outputDeviceChangePending = false
+        outputDeviceChangeFrom = -Double.infinity
         return actions
     }
 

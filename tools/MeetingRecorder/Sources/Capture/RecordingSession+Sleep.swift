@@ -59,7 +59,7 @@ extension RecordingSession {
         guard a.end.isNumeric else { return [.init(item: a, shift: 0)] }
         let shift = audioLag.offset(source, end: a.end.seconds, arrival: a.arrival)
         return audioHold.feed(source, a, start: a.pts.seconds, end: a.end.seconds, arrival: a.arrival, shift: shift,
-                              undecided: audioLag.isUndecided(source))
+                              undecided: audioLag.isUndecided(source), usualLag: audioLag.usualLag(source))
     }
 
     /// 把還留著的聲音寫出來：expiredAt 為 nil 時全部，否則只寫到那個時刻（host clock 秒）已留滿的。

@@ -75,6 +75,9 @@ struct AudioLagCorrector {
     /// 醒後檢查中，這一路的落後超過門檻、還分不清是時間戳落後還是壅塞（問的是最近一次 offset 之後的狀態）。
     func isUndecided(_ s: AudioSource) -> Bool { tracks[s]?.wokeAt != nil && tracks[s]?.steady != nil }
 
+    /// 平時的送達延遲；還沒聽過聲音時當成 0。
+    func usualLag(_ s: AudioSource) -> Double { tracks[s]?.usualLag ?? 0 }
+
     /// end＝sample 原本的結束時間戳，arrival＝送達時刻；回要加到時間戳的秒數。
     mutating func offset(_ s: AudioSource, end: Double, arrival: Double) -> Double {
         var k = tracks[s] ?? Track()
@@ -105,7 +108,7 @@ struct AudioLagCorrector {
     }
 }
 
-/// 還分不清是落後還是壅塞的聲音最多先留這麼久；留滿還沒確認就是壅塞（落後一路在變小），照原本的時間戳寫。
+/// 還分不清是落後還是壅塞的聲音最多先留這麼久。聲音一直有來、留滿還沒確認就是壅塞（落後一路在變小），照原本的時間戳寫。
 let audioHoldMaxSeconds: Double = 2.0
 
 /// 醒後還分不清的聲音先留著不寫（C-4.1.21）。寫檔端只保留新段第一個聲音的位移，它錯了整段就錯開，
@@ -121,6 +124,16 @@ struct AudioHold<Item> {
         var start = 0.0             // 第一個留著的聲音的起點（照還沒確認時的補正值）
         var lastEnd = 0.0
         var gaveUp = false          // 這次醒來已留滿過，不再留
+        var firstLag = 0.0, lastLag = 0.0, lastArrival = 0.0, usualLag = 0.0
+
+        /// 沒等到確認就要寫出時，照手上的證據選補正值：留著的期間落後變小得比壅塞慢（與 isSteady 同一個比例）就是時間戳落後。
+        /// 落後時照原本的時間戳寫會早於新段起點，寫檔端會把後面的聲音跟著往前擠、剪掉。
+        var unconfirmed: [Ready] {
+            let shrink = firstLag - lastLag
+            let limit = (lastArrival - since) * audioLagSteadyTolerance / audioLagSteadySeconds + 0.01   // 0.01＝送達抖動
+            guard shrink <= limit else { return held }
+            return held.map { Ready(item: $0.item, shift: lastLag - usualLag) }
+        }
     }
     private var wokeAt: Double?
     private var tracks: [AudioSource: Track] = [:]
@@ -136,12 +149,13 @@ struct AudioHold<Item> {
 
     /// 來了一個聲音（start、end 為原本的時間戳）；回現在要依序寫出的聲音，空的代表先留著。
     mutating func feed(_ s: AudioSource, _ item: Item, start: Double, end: Double, arrival: Double, shift: Double,
-                       undecided: Bool) -> [Ready] {
+                       undecided: Bool, usualLag: Double = 0) -> [Ready] {
         var k = tracks[s] ?? Track()
         defer { tracks[s] = k }
         let now = Ready(item: item, shift: shift)
         if undecided, !k.gaveUp, let d = wokeAt, !k.held.isEmpty || start + shift >= d - 1e-6 {
-            if k.held.isEmpty { (k.since, k.start) = (arrival, start + shift) }
+            if k.held.isEmpty { (k.since, k.start, k.firstLag) = (arrival, start + shift, arrival - end) }
+            (k.lastArrival, k.lastLag, k.usualLag) = (arrival, arrival - end, usualLag)
             k.held.append(now)
             k.lastEnd = end
             guard arrival - k.since >= audioHoldMaxSeconds else { return [] }
@@ -155,10 +169,11 @@ struct AudioHold<Item> {
         return k.held.map { settled ? Ready(item: $0.item, shift: shift) : $0 } + [now]
     }
 
-    /// 還沒確認就要寫出（暫停、停止、又睡著）：照還沒確認時的補正值。
+    /// 還沒確認就要寫出（暫停、停止、又睡著、不再有聲音）。
     mutating func release(_ s: AudioSource) -> [Ready] {
         defer { tracks[s]?.held = [] }
-        return tracks[s]?.held ?? []
+        guard let k = tracks[s], !k.held.isEmpty else { return [] }
+        return k.unconfirmed
     }
 
     /// 不再有聲音進來時由計時器呼叫：留滿了就寫出。

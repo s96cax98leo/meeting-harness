@@ -40,6 +40,9 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFAudioHoldReleasedUndecided", testRFAudioHoldReleasedUndecided),
     ("testRFAudioHoldThenWentBack", testRFAudioHoldThenWentBack),
     ("testRFAudioHoldTracksIndependent", testRFAudioHoldTracksIndependent),
+    ("testRFAudioHoldBriefThenGap", testRFAudioHoldBriefThenGap),
+    ("testRFAudioHoldBurstReleasedAsIs", testRFAudioHoldBurstReleasedAsIs),
+    ("testRFSchedulerDeviceChangeWaitsForHeldAudio", testRFSchedulerDeviceChangeWaitsForHeldAudio),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
     ("testRFSleepLedger", testRFSleepLedger),
@@ -653,7 +656,7 @@ struct RFAudioPath {
             let r = real + Double(i) * 0.02, at = arrival(i, r), end = r - behind
             let shift = lag.offset(.system, end: end, arrival: at)
             take(hold.feed(.system, RFSent(real: r, behind: behind), start: end - 0.02, end: end, arrival: at, shift: shift,
-                           undecided: lag.isUndecided(.system)), at: at)
+                           undecided: lag.isUndecided(.system), usualLag: lag.usualLag(.system)), at: at)
         }
     }
 
@@ -724,7 +727,7 @@ func testRFAudioHoldReleasedUndecided() throws {
     var stopped = p
     let out = stopped.hold.expired(.system, now: 111.07 + audioHoldMaxSeconds)
     mrtEqual(out.count, 5, "到上限：全部寫出")
-    mrtExpect(out.allSatisfy { $0.shift == 0 }, "照原本的時間戳")
+    mrtExpect(out.allSatisfy { abs($0.shift - 11) < 0.01 }, "留著的期間落後沒有變小：照落後補正，不得落在新段起點之前")
     mrtEqual(stopped.hold.release(.system).count, 0, "只寫一次")
     p.wake(at: 112)
     mrtEqual(p.written.count, 55, "又睡一次之前先寫出")
@@ -743,6 +746,31 @@ func testRFAudioHoldThenWentBack() throws {
 }
 
 // C-4.1.21：兩路各自留、各自放
+/// 只來 0.2 秒就停 2 秒以上再繼續（每個都落後 6 秒）：留著的與之後的都要在真正的時刻。
+func testRFAudioHoldBriefThenGap() throws {
+    var p = mrtRFAwake()
+    p.wake(at: 100)
+    p.hear(real: 106.02, count: 10, behind: 6)
+    mrtEqual(p.written.count, 50, "前提：都先留著")
+    p.take(p.hold.expired(.system, now: 106.07 + audioHoldMaxSeconds), at: 108.07)
+    mrtEqual(p.written.count, 60, "不再有聲音：留滿就寫出")
+    p.hear(real: 108.52, count: 100, behind: 6)
+    mrtEqual(p.written.count, 160, "一個都不能少")
+    mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) <= 0.1 }, "中斷前後都要對齊")
+}
+
+/// 一口氣送達（落後一路變小）時時間戳正確：還沒確認就寫出，也不得補正。
+func testRFAudioHoldBurstReleasedAsIs() throws {
+    for rate in [1.5, 5.0, 100.0] {
+        var p = mrtRFAwake()
+        p.wake(at: 100)
+        p.hear(real: 100.02, count: 10) { i, _ in 103.07 + Double(i) * 0.02 / rate }
+        let out = p.hold.release(.system)
+        mrtEqual(out.count, 10, "\(rate) 倍速：都先留著")
+        mrtExpect(out.allSatisfy { $0.shift == 0 }, "\(rate) 倍速：照原本的時間戳")
+    }
+}
+
 func testRFAudioHoldTracksIndependent() throws {
     var h = AudioHold<Int>()
     h.wake(at: 100)
@@ -1086,4 +1114,24 @@ func testRFOutermostAppPath() throws {
     mrtEqual(outermostAppPath("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), "/Applications/Google Chrome.app")
     mrtEqual(outermostAppPath("/usr/bin/afplay"), nil)
     mrtEqual(outermostAppPath("/opt/my.apple/bin/tool"), nil, "只有副檔名是 .app 的目錄才算")
+}
+
+/// 還留著聲音時輸出裝置變更：等放出後才換段，舊段才收得到屬於它的聲音；放出的聲音不觸發換段。
+func testRFSchedulerDeviceChangeWaitsForHeldAudio() throws {
+    var s = SegmentScheduler(segmentSeconds: 60)
+    func send(_ t: SchedulerTrack, _ start: Double) -> [SchedulerAction] {
+        s.handle(.sample(track: t, start: start, end: start + 0.02, formatChanged: false))
+    }
+    func opened(_ a: [SchedulerAction]) -> Bool { a.contains { if case .open = $0 { return true } else { return false } } }
+    _ = send(.video, 90)
+    _ = s.handle(.wake(at: 100))
+    s.heldAudioStart = 100
+    mrtExpect(opened(send(.video, 102)), "前提：影片先開醒後的新段")
+    _ = s.handle(.outputDeviceChange)
+    mrtExpect(!opened(send(.video, 102.75)), "還有留著的聲音：先不換段")
+    s.heldAudioStart = nil
+    mrtEqual(send(.system, 100), [.write(segment: 2, track: .system)], "放出的聲音寫進醒後的新段，不換段")
+    mrtExpect(!opened(send(.mic, 100.5)), "另一路放出的聲音也不換段")
+    let next = send(.video, 103)
+    mrtExpect(next.contains(.open(segment: 3, reason: .outputDeviceChange, boundary: 103)), "放出後的第一個新內容換段：\(next)")
 }
