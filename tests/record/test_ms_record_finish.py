@@ -65,12 +65,26 @@ class TestMSRecordFinish(unittest.TestCase):
         sb, sess = self.setup_session(pid=os.getpid())
         self.assert_not_taken(self.finish(sb), sess)
 
-    # spec §4.16.3：phase 不是 stopping → 照舊 2
+    # spec §4.16.3：phase 不是 stopping 也不是 recording → 照舊 2（recording 改由下一支驗：recorder-fixes intent §5.2 第 3 項）
     def test_no_arg_other_phase_exit2(self):
-        for phase in ("recording", "finalizing", "done", "failed", "paused"):
+        for phase in ("finalizing", "done", "failed", "paused"):
             with self.subTest(phase=phase):
                 sb, sess = self.setup_session(phase=phase)
                 self.assert_not_taken(self.finish(sb), sess)
+
+    # recorder-fixes app spec B2-1：錄製中程序消失（phase＝recording、pid 已死）→ 接手；
+    # B2-2：收尾完成後狀態檔仍停在 recording，再跑一次不得重複接手
+    def test_no_arg_recording_phase_takeover(self):
+        sb, sess = self.setup_session(phase="recording")
+        self.assert_takeover(self.finish(sb), sess)
+        again = self.finish(sb)
+        self.assertEqual(again.returncode, 2, f"已收尾的場次不得再接手{s.out_of(again)}")
+        self.assertNotIn(TAKEOVER, again.stderr)
+
+    # recorder-fixes app spec B2-2：正在錄製（phase＝recording、pid 還活著）→ 照舊 2
+    def test_no_arg_recording_live_pid_exit2(self):
+        sb, sess = self.setup_session(phase="recording", pid=os.getpid())
+        self.assert_not_taken(self.finish(sb), sess)
 
     # spec §4.16.3：狀態檔的 session 不是存在的目錄 → 照舊 2
     def test_no_arg_session_missing_exit2(self):
