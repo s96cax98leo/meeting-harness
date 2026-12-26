@@ -39,6 +39,13 @@ class HeldAudioStatic(rf.RFStatic):
                                r"\(self\.scheduler\.prevAwaitsAudio && waited < wakePrevMaxSeconds\)")
         self.assertRegex(wait, r"waited: waited \+ 1\)")
 
+    # 等聲音時又暫停或換段會有好幾個舊段：等待與寫檔失敗都要認得每一段，不能只認最近的 prev
+    def test_every_old_segment_handled(self):
+        src = rf.SESSION.with_name("RecordingSession+Segments.swift")
+        text = r2.code(self, src)
+        self.assertIn("if self.scheduler.isOld(p),", r2.body(self, text, "schedulePrevTimeout", where=src.name))
+        self.assertIn("if tracked, scheduler.isOld(n) {", r2.body(self, text, "writerFailed", where=src.name))
+
     # 補正值在 settledAudio 算：暫停中也要算（C-4.1.6、C-4.1.18）
     def test_settled_audio_ignores_pause(self):
         settled = r2.body(self, r2.code(self, rf.SLEEP), "settledAudio", where=rf.SLEEP.name)

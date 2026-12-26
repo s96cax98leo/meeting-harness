@@ -45,6 +45,8 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFAudioHoldBurstThenSteady", testRFAudioHoldBurstThenSteady),
     ("testRFSchedulerPrevAwaitsAudioAfterWake", testRFSchedulerPrevAwaitsAudioAfterWake),
     ("testRFSchedulerDeviceChangeWaitsForHeldAudio", testRFSchedulerDeviceChangeWaitsForHeldAudio),
+    ("testRFSchedulerPauseKeepsAwaitingAudio", testRFSchedulerPauseKeepsAwaitingAudio),
+    ("testRFSchedulerAwaitingAcrossSwitches", testRFSchedulerAwaitingAcrossSwitches),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
     ("testRFSleepLedger", testRFSleepLedger),
@@ -1170,4 +1172,55 @@ func testRFSchedulerPrevAwaitsAudioAfterWake() throws {
     mrtExpect(!s.prevAwaitsAudio, "不再等")
     mrtExpect(send(.video, 102.5).contains(.open(segment: 3, reason: .outputDeviceChange, boundary: 102.5)), "之後才換段")
     mrtExpect(!s.prevAwaitsAudio, "其他原因的換段照舊")
+}
+
+/// 第 1 段到 101.5 秒、第 2 段由影片先開，兩路醒後的聲音都還沒到。
+func mrtRFAwaitingScheduler() -> SegmentScheduler {
+    var s = SegmentScheduler(segmentSeconds: 60)
+    _ = s.handle(mrtS(.video, 90, 90))
+    _ = s.handle(.wake(at: 100))
+    _ = s.handle(mrtS(.video, 101.5, 101.5))
+    _ = s.handle(mrtS(.video, 102.5, 102.5))
+    return s
+}
+
+/// 等聲音時按暫停：睡前那段與剛暫停的那段都繼續等，晚到的聲音照起點分到各段；停止點之後的不寫，但算「已送到」。
+func testRFSchedulerPauseKeepsAwaitingAudio() throws {
+    var s = mrtRFAwaitingScheduler()
+    mrtEqual(s.handle(.pause), [], "暫停時不收還在等聲音的舊段")
+    mrtExpect(s.isOld(1) && s.isOld(2), "兩段都還收晚到的聲音")
+    mrtExpect(s.prevAwaitsAudio, "暫停後繼續等")
+    mrtEqual(s.handle(mrtS(.system, 100, 100.02)), [.write(segment: 1, track: .system)], "早於第 2 段起點：寫進第 1 段")
+    mrtEqual(s.handle(mrtS(.system, 101.49, 101.51)),
+             [.write(segment: 1, track: .system), .write(segment: 2, track: .system)], "跨過交界：兩段都寫")
+    mrtEqual(s.handle(mrtS(.system, 102.49, 102.51)), [.write(segment: 2, track: .system)], "停止點之前：寫進第 2 段")
+    mrtEqual(s.handle(mrtS(.system, 102.51, 102.53)), [.drop(track: .system)], "停止點之後：不寫")
+    mrtExpect(s.prevAwaitsAudio, "麥克風還沒到：繼續等")
+    mrtEqual(s.handle(mrtS(.mic, 101.6, 101.62)), [.write(segment: 2, track: .mic), .finish(segment: 1)], "都過了交界：第 1 段收尾")
+    mrtExpect(s.prevAwaitsAudio, "第 2 段的麥克風還沒到停止點")
+    mrtEqual(s.handle(mrtS(.mic, 102.6, 102.62)), [.drop(track: .mic)], "停止點之後：不寫")
+    mrtExpect(!s.prevAwaitsAudio, "兩路都過了停止點：不再等")
+    mrtEqual(s.handle(.prevTimeout(segment: 2)), [.finish(segment: 2)], "第 2 段由逾時收尾")
+}
+
+/// 等聲音時暫停又繼續、再暫停，或又睡醒換段：第 1 段仍收得到晚到的聲音；逾時、失敗、停止各自處理每一段。
+func testRFSchedulerAwaitingAcrossSwitches() throws {
+    var s = mrtRFAwaitingScheduler()
+    _ = s.handle(.pause)
+    _ = s.handle(.resume)
+    mrtEqual(s.handle(mrtS(.video, 104, 104)),
+             [.open(segment: 3, reason: .resume, boundary: 104), .write(segment: 3, track: .video)], "繼續開段時不收舊段")
+    mrtEqual(s.handle(mrtS(.mic, 100, 100.02)), [.write(segment: 1, track: .mic)], "繼續後才到：仍寫進第 1 段")
+    mrtEqual(s.handle(mrtS(.mic, 102, 102.02)), [.write(segment: 2, track: .mic)], "繼續後才到：仍寫進第 2 段")
+    mrtEqual(s.handle(.pause), [], "再暫停也不收還在等的舊段")
+    mrtEqual(s.handle(.prevTimeout(segment: 1)), [.finish(segment: 1)], "等滿：只收第 1 段")
+    mrtEqual(s.handle(.stop), [.finish(segment: 2), .finish(segment: 3)], "停止：其餘依序收尾")
+
+    var again = mrtRFAwaitingScheduler()
+    _ = again.handle(.wake(at: 103))
+    mrtEqual(again.handle(mrtS(.video, 103.5, 103.5)),
+             [.open(segment: 3, reason: .sleep, boundary: 103.5), .write(segment: 3, track: .video)], "又睡醒換段時不收舊段")
+    _ = again.handle(.writerFailed(segment: 1))
+    mrtExpect(!again.isOld(1) && again.isOld(2), "第 1 段寫檔失敗：只拿掉它")
+    mrtEqual(again.handle(mrtS(.system, 102, 102.02)), [.write(segment: 2, track: .system)], "第 2 段照收")
 }

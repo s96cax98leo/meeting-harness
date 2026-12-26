@@ -31,7 +31,7 @@ extension RecordingSession {
     private func schedulePrevTimeout(_ p: Int, waited: Double = 1) {
         q.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            if self.scheduler.prev == p, self.audioHold.earliestStart != nil
+            if self.scheduler.isOld(p), self.audioHold.earliestStart != nil
                 || (self.scheduler.prevAwaitsAudio && waited < wakePrevMaxSeconds) {
                 self.schedulePrevTimeout(p, waited: waited + 1)
             } else {
@@ -108,7 +108,7 @@ extension RecordingSession {
         log.line("✗ \(seg.file) 寫檔失敗：\(why)")
         let n = seg.index
         let tracked = writers[n] === seg
-        if tracked, scheduler.prev == n {
+        if tracked, scheduler.isOld(n) {
             writers[n] = nil
             segEnd[n] = nil
             dispatch(.writerFailed(segment: n))
