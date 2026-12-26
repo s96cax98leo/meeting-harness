@@ -20,6 +20,16 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFAudioLagSecondSleepNoOverlap", testRFAudioLagSecondSleepNoOverlap),
     ("testRFAudioLagCongestionRecovers", testRFAudioLagCongestionRecovers),
     ("testRFAudioLagThresholdEdges", testRFAudioLagThresholdEdges),
+    ("testRFAudioLagForwardSteady", testRFAudioLagForwardSteady),
+    ("testRFAudioLagForwardJitter", testRFAudioLagForwardJitter),
+    ("testRFAudioLagForwardTracksIndependent", testRFAudioLagForwardTracksIndependent),
+    ("testRFAudioLagShrinkingNotCorrected", testRFAudioLagShrinkingNotCorrected),
+    ("testRFAudioLagOvercorrectedRecomputes", testRFAudioLagOvercorrectedRecomputes),
+    ("testRFAudioLagOvercorrectedThenRecovers", testRFAudioLagOvercorrectedThenRecovers),
+    ("testRFAudioLagWakeDuringCheck", testRFAudioLagWakeDuringCheck),
+    ("testRFAudioLagLongSilenceAfterWake", testRFAudioLagLongSilenceAfterWake),
+    ("testRFAudioLagCorrectFromStart", testRFAudioLagCorrectFromStart),
+    ("testRFAudioLagRecoveredButCongested", testRFAudioLagRecoveredButCongested),
     ("testRFSleepLedgerTwoSleepsOneSegment", testRFSleepLedgerTwoSleepsOneSegment),
     ("testRFSleepLedgerRounding", testRFSleepLedgerRounding),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
@@ -352,6 +362,211 @@ func testRFAudioLagThresholdEdges() throws {
     mrtNear(below.offset(.system, end: 99.499, arrival: 100.5), 1.5, tol: 1e-9, "補正後超前 0.499 秒：仍套用")
     var at = corrected()
     mrtEqual(at.offset(.system, end: 99.5, arrival: 100.5), 0, "補正後超前恰 0.5 秒：回到 0")
+}
+
+// 以下對照 ADR adr-rf-sleep-switch〈決定〉第 4 點。寫檔端把同一段內的聲音接成連續，只有新段第一個聲音的位移會留下，
+// 所以判準是「第一個補正後起點 ≥ D 的聲音」離真正時刻多遠。
+
+/// 新段第一個聲音的誤差（補正後 − 真正時刻）；沒有聲音進新段時回 nil。
+func mrtRFNewSegmentError(_ heard: [RFHeard], from d: Double) -> Double? {
+    heard.first { $0.start >= d - 1e-9 }.map { $0.end - $0.real }
+}
+
+/// 同 mrtRFHear，但送達時刻由 arrival（第幾個, 真正結束時刻）決定。
+func mrtRFHearArriving(_ c: inout AudioLagCorrector, _ s: AudioSource = .system, real: Double, count: Int, behind: Double = 0,
+                       arrival: (Int, Double) -> Double) -> [RFHeard] {
+    (0..<count).map { i in
+        let r = real + Double(i) * 0.02
+        let offset = c.offset(s, end: r - behind, arrival: arrival(i, r))
+        return RFHeard(real: r, offset: offset, start: r - behind + offset - 0.02, end: r - behind + offset)
+    }
+}
+
+// 時間戳接著往前走、落後 11 秒：睡前聲音只到 88.98，醒後從 89.02 接著走
+func testRFAudioLagForwardSteady() throws {
+    for s in [AudioSource.system, .mic] {
+        var c = AudioLagCorrector()
+        _ = mrtRFHear(&c, s, real: 88.00, count: 50)
+        c.wake(at: 100)
+        let heard = mrtRFHear(&c, s, real: 100.02, count: 200, behind: 11)
+        mrtExpect(heard.filter { $0.real - 100.02 < 0.29 }.allSatisfy { $0.offset == 0 }, "\(s)：落後不到 0.3 秒，還分不清，不補")
+        mrtExpect(heard.filter { $0.real - 100.02 > 0.33 }.allSatisfy { abs($0.offset - 11) <= 0.01 }, "\(s)：穩定滿 0.3 秒後補 11 秒")
+        mrtNear(mrtRFNewSegmentError(heard, from: 100), 0, tol: 0.01, "\(s)：新段第一個聲音對齊")
+        mrtRFNoOverlap(heard, "\(s)")
+        // 又睡一次，時間戳仍接著往前走，再多落後 5 秒
+        c.wake(at: 109)
+        let again = mrtRFHear(&c, s, real: 109.02, count: 100, behind: 16)
+        mrtNear(again.last?.offset, 16, tol: 0.01, "\(s)：第二次總共補 16 秒")
+        mrtNear(mrtRFNewSegmentError(again, from: 109), 0, tol: 0.01, "\(s)：第二個新段對齊")
+    }
+}
+
+// 送達抖動在 0.1 秒內仍算穩定：每 4 個緩衝一起送達，落後在 11.05 到 11.11 秒之間來回
+func testRFAudioLagForwardJitter() throws {
+    var c = AudioLagCorrector()
+    _ = mrtRFHear(&c, real: 88.00, count: 50)
+    c.wake(at: 100)
+    let heard = mrtRFHearArriving(&c, real: 100.02, count: 200, behind: 11) { i, r in r + Double(3 - i % 4) * 0.02 + 0.05 }
+    mrtExpect(heard.filter { $0.real - 100.02 > 0.45 }.allSatisfy { abs($0.offset - 11) <= 0.1 }, "抖動不得讓補正一直延後")
+    mrtNear(mrtRFNewSegmentError(heard, from: 100), 0, tol: 0.1, "新段第一個聲音對齊")
+}
+
+// 兩路交錯送達、落後量不同
+func testRFAudioLagForwardTracksIndependent() throws {
+    for (system, mic) in [(11.0, 16.0), (11.0, 0.0), (0.0, 16.0)] {
+        var c = AudioLagCorrector()
+        _ = mrtRFHear(&c, .system, real: 83.00, count: 50)
+        _ = mrtRFHear(&c, .mic, real: 83.00, count: 50)
+        c.wake(at: 100)
+        var a: [RFHeard] = [], b: [RFHeard] = []
+        for i in 0..<100 {
+            a += mrtRFHear(&c, .system, real: 100.02 + Double(i) * 0.02, count: 1, behind: system)
+            b += mrtRFHear(&c, .mic, real: 100.02 + Double(i) * 0.02, count: 1, behind: mic)
+        }
+        for (name, heard, behind) in [("系統聲音", a, system), ("麥克風", b, mic)] {
+            let msg = "系統落後 \(system)、麥克風落後 \(mic)：\(name)"
+            mrtNear(heard.last?.offset, behind, tol: 0.01, msg)
+            mrtNear(mrtRFNewSegmentError(heard, from: 100), 0, tol: 0.01, "\(msg)的新段第一個聲音")
+            if behind == 0 { mrtExpect(heard.allSatisfy { $0.offset == 0 }, "\(msg)正常，不得受另一路影響") }
+        }
+    }
+}
+
+// 落後一路變小：排隊或壅塞，時間戳正確。以平時 1.5、2、10 倍的速度送完積壓的 3 秒
+func testRFAudioLagShrinkingNotCorrected() throws {
+    for rate in [1.5, 2.0, 10.0] {
+        var c = AudioLagCorrector()
+        _ = mrtRFHear(&c, real: 99.00, count: 50)
+        c.wake(at: 100)
+        let heard = mrtRFHearArriving(&c, real: 100.02, count: 600) { i, r in max(r + 0.05, 103.07 + Double(i) * 0.02 / rate) }
+        mrtExpect(heard.allSatisfy { $0.offset == 0 }, "\(rate) 倍速送完的壅塞不得補正，最多補了 \(heard.map(\.offset).max() ?? 0) 秒")
+
+        // 同樣速度送完的是睡前排隊的；之後才真的落後
+        var q = AudioLagCorrector()
+        _ = mrtRFHear(&q, real: 96.00, count: 50)
+        q.wake(at: 100)
+        let queued = mrtRFHearArriving(&q, real: 97.00, count: 150) { i, r in max(r + 0.05, 100.01 + Double(i) * 0.02 / rate) }
+        mrtExpect(queued.allSatisfy { $0.offset == 0 }, "\(rate) 倍速送完的排隊不得補正")
+        let after = mrtRFHear(&q, real: 103.02, count: 50, behind: 14)
+        mrtNear(mrtRFNewSegmentError(after, from: 100), 0, tol: 0.01, "\(rate) 倍速：排隊之後真的落後 14 秒，要補正")
+    }
+}
+
+/// 第一個聲音晚 late 秒送達、之後恢復平時的延遲，時間戳一直落後 11 秒；回傳醒後到約 104 秒的聲音。
+func mrtRFOvercorrected(_ c: inout AudioLagCorrector, late: Double) -> [RFHeard] {
+    _ = mrtRFHear(&c, real: 99.00, count: 50)
+    c.wake(at: 100)
+    return mrtRFHear(&c, real: 100.02, count: 200, behind: 11, notBefore: 100.02 + late)
+}
+
+// 補多 0.5 秒以上、之後仍落後：重算，不歸零；ADR〈後果〉訂剩餘誤差小於 0.5 秒
+func testRFAudioLagOvercorrectedRecomputes() throws {
+    for late in [0.6, 0.8, 1.0, 1.5, 3.0] {
+        var c = AudioLagCorrector()
+        let heard = mrtRFOvercorrected(&c, late: late)
+        mrtExpect(heard.allSatisfy { $0.offset > 10.5 }, "晚 \(late) 秒：不得歸零或少補")
+        mrtNear(heard.last?.offset, 11, tol: 0.5, "晚 \(late) 秒：重算後剩餘誤差小於 0.5 秒")
+        c.wake(at: 104.06)
+        let second = mrtRFHear(&c, real: 104.08, count: 100, behind: 16)
+        mrtNear(second.last?.offset, 16, tol: 0.5, "晚 \(late) 秒：下一次睡眠仍會補正")
+        mrtNear(mrtRFNewSegmentError(second, from: 104.06), 0, tol: 0.5, "晚 \(late) 秒：下一次睡眠的新段")
+    }
+    // 只有第一個晚到，下一個已是平時的延遲：直接重算成 11 秒
+    var c = AudioLagCorrector()
+    _ = mrtRFHear(&c, real: 99.00, count: 50)
+    c.wake(at: 100)
+    _ = mrtRFHear(&c, real: 100.02, count: 1, behind: 11, notBefore: 100.82)
+    let next = mrtRFHear(&c, real: 100.84, count: 50, behind: 11)
+    mrtExpect(next.allSatisfy { abs($0.offset - 11) <= 0.01 }, "重算成目前的落後 11 秒")
+}
+
+// C-4.1.7：補多而重算之後，時間戳真的恢復時仍要回到 0；只恢復一部分時照剩下的落後補
+func testRFAudioLagOvercorrectedThenRecovers() throws {
+    for late in [0.6, 0.8, 3.0] {
+        var c = AudioLagCorrector()
+        _ = mrtRFOvercorrected(&c, late: late)
+        let back = mrtRFHear(&c, real: 104.04, count: 100)
+        mrtExpect(back.allSatisfy { $0.offset == 0 }, "晚 \(late) 秒：時間戳恢復後回到 0 並維持")
+    }
+    var part = AudioLagCorrector()
+    _ = mrtRFOvercorrected(&part, late: 0.8)
+    let some = mrtRFHear(&part, real: 104.04, count: 100, behind: 5)
+    mrtExpect(some.allSatisfy { abs($0.offset - 5) <= 0.01 }, "只恢復到落後 5 秒：補 5 秒")
+}
+
+// 醒後檢查還沒結束又睡一次
+func testRFAudioLagWakeDuringCheck() throws {
+    var ok = AudioLagCorrector()
+    _ = mrtRFHear(&ok, real: 99.00, count: 50)
+    ok.wake(at: 100)
+    var heard = mrtRFHear(&ok, real: 100.02, count: 10)
+    ok.wake(at: 100.25)
+    heard += mrtRFHear(&ok, real: 100.27, count: 100)
+    mrtExpect(heard.allSatisfy { $0.offset == 0 }, "時間戳正確：睡兩次也不補")
+
+    var busy = AudioLagCorrector()
+    _ = mrtRFHear(&busy, real: 98.00, count: 50)
+    busy.wake(at: 100)
+    heard = mrtRFHear(&busy, real: 98.98, count: 10, notBefore: 100.2)
+    busy.wake(at: 100.25)
+    heard += mrtRFHear(&busy, real: 99.18, count: 100, notBefore: 100.55)
+    mrtExpect(heard.allSatisfy { $0.offset == 0 }, "排隊的緩衝橫跨兩次睡眠：不補")
+
+    // 穩定時間要從最後一次醒來重新算起，之後仍補足
+    var late = AudioLagCorrector()
+    _ = mrtRFHear(&late, real: 88.00, count: 50)
+    late.wake(at: 100)
+    heard = mrtRFHear(&late, real: 100.02, count: 10, behind: 11)
+    late.wake(at: 100.25)
+    let after = mrtRFHear(&late, real: 100.27, count: 100, behind: 11)
+    mrtExpect((heard + after.filter { $0.real - 100.27 < 0.29 }).allSatisfy { $0.offset == 0 }, "第二次醒來後重新計 0.3 秒")
+    mrtNear(after.last?.offset, 11, tol: 0.01, "之後補 11 秒")
+    mrtNear(mrtRFNewSegmentError(after, from: 100.25), 0, tol: 0.01, "新段第一個聲音對齊")
+}
+
+// 醒後很久都沒有聲音，來的時候時間戳正確
+func testRFAudioLagLongSilenceAfterWake() throws {
+    for wait in [2.0, 60.0, 3600.0] {
+        var fresh = AudioLagCorrector()
+        _ = mrtRFHear(&fresh, real: 99.00, count: 50)
+        fresh.wake(at: 100)
+        mrtExpect(mrtRFHear(&fresh, real: 100 + wait, count: 100).allSatisfy { $0.offset == 0 }, "安靜 \(wait) 秒後：不補")
+
+        var again = AudioLagCorrector()
+        _ = mrtRFHear(&again, real: 99.00, count: 50)
+        again.wake(at: 100)
+        _ = mrtRFHear(&again, real: 100.02, count: 200, behind: 11)
+        again.wake(at: 104.06)
+        mrtExpect(mrtRFHear(&again, real: 104.06 + wait, count: 100).allSatisfy { $0.offset == 0 },
+                  "上一次補過 11 秒，這次安靜 \(wait) 秒後時間戳正確：不得沿用")
+    }
+    // 睡前從來沒有聲音
+    var none = AudioLagCorrector()
+    none.wake(at: 100)
+    mrtExpect(mrtRFHear(&none, real: 160, count: 100).allSatisfy { $0.offset == 0 }, "睡前沒有聲音：不補")
+}
+
+// 醒後時間戳一開始就正確；第一個晚一點送達（1 秒以內）也一樣
+func testRFAudioLagCorrectFromStart() throws {
+    for late in [0.05, 0.3, 0.9] {
+        var c = AudioLagCorrector()
+        _ = mrtRFHear(&c, real: 99.00, count: 50)
+        c.wake(at: 100)
+        let heard = mrtRFHear(&c, real: 100.02, count: 300, notBefore: 100.02 + late)
+        mrtExpect(heard.allSatisfy { $0.offset == 0 }, "第一個晚 \(late) 秒送達：不補")
+    }
+}
+
+// 上一次補過 11 秒，這次醒來時間戳已恢復正確，只是積了 2 秒才送達：與沒補過時一樣，不得誤補
+func testRFAudioLagRecoveredButCongested() throws {
+    var c = AudioLagCorrector()
+    _ = mrtRFHear(&c, real: 99.00, count: 50)
+    c.wake(at: 100)
+    _ = mrtRFHear(&c, real: 100.02, count: 200, behind: 11)
+    c.wake(at: 104.06)
+    let heard = mrtRFHear(&c, real: 104.08, count: 200, notBefore: 106.13)
+    mrtNear(mrtRFNewSegmentError(heard, from: 104.06), 0, tol: 0.3, "新段第一個聲音要對齊，否則整段錯開")
+    mrtEqual(heard.last?.offset, 0, "送達恢復正常後回到 0")
 }
 
 // C-4.1.8
