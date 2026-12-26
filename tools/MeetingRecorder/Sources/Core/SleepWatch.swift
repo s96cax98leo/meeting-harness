@@ -118,11 +118,15 @@ struct AudioHold<Item> {
     private struct Track {
         var held: [Ready] = []      // shift＝還沒確認時的補正值
         var since = 0.0             // 第一個留著的聲音的送達時刻
+        var start = 0.0             // 第一個留著的聲音的起點（照還沒確認時的補正值）
         var lastEnd = 0.0
         var gaveUp = false          // 這次醒來已留滿過，不再留
     }
     private var wokeAt: Double?
     private var tracks: [AudioSource: Track] = [:]
+
+    /// 還留著的聲音裡最早的起點；沒有留著的回 nil。這時別路先開新段，起點不得晚於它，否則放出時已沒有段落可寫。
+    var earliestStart: Double? { tracks.values.filter { !$0.held.isEmpty }.map(\.start).min() }
 
     /// 醒來的時刻 D。呼叫前要先把留著的寫出（release），否則會被當成這次醒後的聲音。
     mutating func wake(at d: Double) {
@@ -137,7 +141,7 @@ struct AudioHold<Item> {
         defer { tracks[s] = k }
         let now = Ready(item: item, shift: shift)
         if undecided, !k.gaveUp, let d = wokeAt, !k.held.isEmpty || start + shift >= d - 1e-6 {
-            if k.held.isEmpty { k.since = arrival }
+            if k.held.isEmpty { (k.since, k.start) = (arrival, start + shift) }
             k.held.append(now)
             k.lastEnd = end
             guard arrival - k.since >= audioHoldMaxSeconds else { return [] }
