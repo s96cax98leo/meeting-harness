@@ -580,10 +580,15 @@ struct RFWritten {
     let real: Double, end: Double, at: Double
 }
 
+/// 送達的一個聲音：真正的結束時刻，與它的時間戳晚了幾秒。
+struct RFSent {
+    let real: Double, behind: Double
+}
+
 /// 照錄製實例的接法跑一遍：每個聲音先算補正，再經 AudioHold 決定現在寫、還是先留著。
 struct RFAudioPath {
     var lag = AudioLagCorrector()
-    var hold = AudioHold<Double>()
+    var hold = AudioHold<RFSent>()
     var written: [RFWritten] = []
 
     mutating func wake(at d: Double) {
@@ -596,13 +601,13 @@ struct RFAudioPath {
         for i in 0..<count {
             let r = real + Double(i) * 0.02, at = arrival(i, r), end = r - behind
             let shift = lag.offset(.system, end: end, arrival: at)
-            take(hold.feed(.system, r, start: end - 0.02, end: end, arrival: at, shift: shift,
-                           undecided: lag.isUndecided(.system)), at: at, behind: behind)
+            take(hold.feed(.system, RFSent(real: r, behind: behind), start: end - 0.02, end: end, arrival: at, shift: shift,
+                           undecided: lag.isUndecided(.system)), at: at)
         }
     }
 
-    mutating func take(_ ready: [AudioHold<Double>.Ready], at: Double, behind: Double = 0) {
-        written += ready.map { RFWritten(real: $0.item, end: $0.item - behind + $0.shift, at: at) }
+    mutating func take(_ ready: [AudioHold<RFSent>.Ready], at: Double) {
+        written += ready.map { RFWritten(real: $0.item.real, end: $0.item.real - $0.item.behind + $0.shift, at: at) }
     }
 
     /// 新段第一個聲音的誤差。
@@ -667,7 +672,7 @@ func testRFAudioHoldReleasedUndecided() throws {
     mrtEqual(p.hold.expired(.system, now: 111.07 + audioHoldMaxSeconds - 0.01).count, 0, "還沒到上限：繼續留")
     var stopped = p
     let out = stopped.hold.expired(.system, now: 111.07 + audioHoldMaxSeconds)
-    mrtEqual(out.map(\.item).count, 5, "到上限：全部寫出")
+    mrtEqual(out.count, 5, "到上限：全部寫出")
     mrtExpect(out.allSatisfy { $0.shift == 0 }, "照原本的時間戳")
     mrtEqual(stopped.hold.release(.system).count, 0, "只寫一次")
     p.wake(at: 112)
