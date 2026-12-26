@@ -16,8 +16,11 @@
     結束、回 0，不建任何目錄、不寫 state.json。
   - 結束碼：0 完成（或另一個 worker 正持有 worker.lock、config.json 關掉增量轉錄、本場已捨棄時直接結束）；2 參數錯或轉錄失敗
     （state.json.status＝failed）。
-- stitch <場次> <out.json>：worker 還活著（持有 worker.lock）且 60 秒內有心跳時先等它結束；再檢查
-  status＝complete、各窗涵蓋的段落（檔名＋大小）與 audio-ready.json（沒有時 finalize.json.inputs）相同、
+  - 開始時換到轉錄環境（bin/lib/_asr_env.py）重新執行自己一次，pid 不變；沒有轉錄環境時沿用目前的 Python 加
+    PYTHONNOUSERSITE=1。stitch 不換（recorder-fixes sub/pipeline spec P1.5、P1.6）。
+  - ffprobe／ffmpeg 步驟逾時時重試，共試 5 次；其他錯誤不重試（同上 P4.1–P4.3）。
+- stitch <場次> <out.json>：worker 還在（持有 worker.lock）時先等它結束，600 秒沒有心跳或窗數變化、或錄製已停止而
+  1,800 秒沒有新的窗才放棄（同上 P4.4–P4.8）；再檢查 status＝complete、各窗涵蓋的段落（檔名＋大小）與 audio-ready.json（沒有時 finalize.json.inputs）相同、
   params 與這次 transcribe.sh 會用的相同、補償模式為 off——全部成立時把各窗結果拼成與 mlx_whisper
   --output-format json 同 schema 的 JSON 寫到 <out.json>，回 0；任一不成立回 3、stderr 印一行原因、不寫檔；參數錯 2。
 
@@ -54,7 +57,9 @@ CUT_SEARCH_SECONDS = 8.0     # 切點只在每段最後這麼多秒內找（spec
 MIN_WINDOW_SECONDS = 0.05    # 比這短的窗不開，併進下一窗
 POLL_SECONDS = 0.5
 HEARTBEAT_SECONDS = 10.0
-HEARTBEAT_STALE = 60.0       # stitch：超過這麼久沒心跳就當 worker 不在了（spec §4.11.7）
+STEP_RETRY_DELAYS = (5.0, 10.0, 20.0, 40.0)   # 步驟逾時後隔多久再試（總共試 5 次）
+WAIT_STALL_SECONDS = 600.0   # stitch：worker 還在，但這麼久看不到心跳或窗數變化就放棄
+WAIT_NO_WINDOW_SECONDS = 1800.0   # stitch：錄製已停止、心跳正常，但這麼久沒有新的窗就放棄
 DURATION_TOL = 0.5           # stitch：窗的總長與 audio-ready.json 的總長差在這麼多秒內
 PCM_RATE = 48000
 STOPPED_PHASES = ("finalizing", "done", "failed", "preflight_failed")
@@ -212,6 +217,11 @@ def recording_phase(sess):
     return ph, st
 
 
+def is_stopped(phase):
+    """recording_phase() 的結果是否算錄製已停止（pid 不在的 "gone" 也算）。"""
+    return phase in STOPPED_PHASES or phase == "gone"
+
+
 def other_finalizing(sess):
     """別場背景收尾還在跑：finalizing/<runId>.status.json 的 pid 活著且 <runId>.lock 被持有。"""
     d = os.path.join(record_home(), "finalizing")
@@ -334,6 +344,21 @@ class Worker:
             except OSError:
                 pass
 
+    def retry_step(self, fn, *args, **kw):
+        """執行會呼叫 ffprobe／ffmpeg 的步驟；逾時就隔 STEP_RETRY_DELAYS 再試，用完仍逾時才丟出。
+        其他錯誤直接丟出。等待中場次被捨棄就結束。"""
+        for n, delay in enumerate(STEP_RETRY_DELAYS, 1):
+            try:
+                return fn(*args, **kw)
+            except finalize_mod().StepTimeout as e:
+                log(f"{e}；{delay:g} 秒後重試（已試 {n} 次，最多 {len(STEP_RETRY_DELAYS) + 1} 次）")
+            while delay > 0:
+                self.check_abandoned()
+                time.sleep(min(delay, POLL_SECONDS))
+                delay -= POLL_SECONDS
+        self.check_abandoned()
+        return fn(*args, **kw)
+
     # 段落
     def analyze_upto(self, segs, k):
         """分析 segs[0..k]（已分析的不重做），成品起點＝前面可讀段落長度的和。"""
@@ -343,7 +368,7 @@ class Worker:
             if f in self.info:
                 continue
             path = os.path.join(self.tracks, f)
-            a = fin.analyze(path)
+            a = self.retry_step(fin.analyze, path)
             prev = self.info[self.order[-1]] if self.order else None
             start = (prev["start"] + prev["length"]) if prev else 0.0
             self.info[f] = {"a": a, "start": start, "length": a["length"] if a else 0.0,
@@ -355,7 +380,8 @@ class Worker:
     def segment_pcm(self, f):
         if f not in self.pcm:
             self.ensure_work()
-            self.pcm[f] = finalize_mod().segment_audio_pcm(os.path.join(self.tracks, f), self.info[f]["a"], self.work)
+            self.pcm[f] = self.retry_step(finalize_mod().segment_audio_pcm, os.path.join(self.tracks, f),
+                                          self.info[f]["a"], self.work)
         return self.pcm[f]
 
     def window_wav(self, ws, we, index):
@@ -389,8 +415,9 @@ class Worker:
                         out.writeframes(chunk)
                         left -= len(chunk) // 4
         w16 = os.path.join(self.work, f"w-{index:04d}.wav")
-        finalize_mod().ffmpeg("-i", w48, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", w16,
-                              what=f"窗 {index} 轉 16 kHz", step="mix", target=f"w-{index:04d}.wav", seconds=we - ws)
+        self.retry_step(finalize_mod().ffmpeg,
+                        "-i", w48, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", w16,
+                        what=f"窗 {index} 轉 16 kHz", step="mix", target=f"w-{index:04d}.wav", seconds=we - ws)
         os.remove(w48)
         return w16, files
 
@@ -542,7 +569,7 @@ class Worker:
         while True:
             self.check_abandoned()   # 每輪先看：已捨棄或 tracks 已被移走就結束
             phase, st = recording_phase(self.sess)   # 先讀 phase 再讀 manifest：已停止時 manifest 已是最後版本
-            stopped = phase in STOPPED_PHASES or phase == "gone"
+            stopped = is_stopped(phase)
             segs, lv = finished_segments(self.tracks, stopped)
             reason = None if stopped else self.pause_reason(phase, st)
             if reason is not None:
@@ -590,29 +617,39 @@ class Unusable(Exception):
     pass
 
 
-def heartbeat_age(st):
-    try:
-        t = datetime.datetime.fromisoformat(str(st.get("heartbeat")))
-    except (TypeError, ValueError):
-        return math.inf
-    if t.tzinfo is None:
-        t = t.astimezone()
-    return (datetime.datetime.now().astimezone() - t).total_seconds()
-
-
-def wait_complete(asr):
-    """worker 還活著（持有 worker.lock）且 60 秒內有心跳時等它；回最後讀到的 state.json。"""
+def wait_complete(sess, asr):
+    """worker 還在（持有 worker.lock）時等它完成，回 status＝complete 的 state.json；等不到就丟 Unusable。
+    在不在只看鎖：flock 隨程序結束自動釋放，心跳則可能在程序還活著時停頓。
+    時間用單調時鐘算，電腦睡眠的時間不計入。"""
     sp, lock = os.path.join(asr, "state.json"), os.path.join(asr, "worker.lock")
+    seen, count = None, None
+    changed = new_window = time.monotonic()   # 最近一次看到變化、最近一次多一窗（或錄製還在進行）的時間
     while True:
         st = load_json(sp, None)
         if not isinstance(st, dict):
-            raise Unusable("沒有 tracks/asr/state.json")
+            st = {}
         if st.get("status") == "complete":
             return st
-        if lock_held(lock) and heartbeat_age(st) <= HEARTBEAT_STALE:
-            time.sleep(POLL_SECONDS)
-            continue
-        raise Unusable(f"增量轉錄沒有完成（status={st.get('status')}），worker 也沒在跑")
+        if not lock_held(lock):
+            st = load_json(sp, None)   # 查鎖之前 worker 可能剛好完成，重讀才下結論
+            if not isinstance(st, dict):
+                raise Unusable("沒有 tracks/asr/state.json")
+            if st.get("status") == "complete":
+                return st
+            if st.get("status") == "failed":
+                raise Unusable(f"worker 回報失敗：{st.get('error') or '沒有錯誤訊息'}")
+            raise Unusable(f"worker 已不在，增量轉錄沒有完成（status={st.get('status')}）")
+        now = time.monotonic()
+        windows = len(st.get("windows") or [])
+        if (st.get("heartbeat"), windows) != seen:
+            seen, changed = (st.get("heartbeat"), windows), now
+        if windows != count or not is_stopped(recording_phase(sess)[0]):
+            count, new_window = windows, now
+        if now - changed >= WAIT_STALL_SECONDS:
+            raise Unusable(f"worker 還在但沒有進展（{WAIT_STALL_SECONDS:g} 秒沒有心跳或新的窗）")
+        if now - new_window >= WAIT_NO_WINDOW_SECONDS:
+            raise Unusable(f"worker 還在但沒有進展（錄製已停止，{WAIT_NO_WINDOW_SECONDS:g} 秒沒有完成新的窗）")
+        time.sleep(POLL_SECONDS)
 
 
 def expected_inputs(tracks):
@@ -632,7 +669,7 @@ def stitch(sess, out):
     rec = os.path.join(sess, "錄音")
     tracks = os.path.join(rec, "tracks")
     asr = os.path.join(tracks, "asr")
-    st = wait_complete(asr)
+    st = wait_complete(sess, asr)
     windows = sorted([w for w in st.get("windows") or [] if isinstance(w, dict)], key=lambda w: w.get("index", 0))
     if not windows:
         raise Unusable("state.json 沒有任何窗")
@@ -719,5 +756,37 @@ def main(argv=None):
     return 0
 
 
+def switch_python(argv):
+    """run 開始前換到轉錄環境的 Python 重新執行自己（pid 與 nice 不變、環境變數保留）；沒有轉錄環境時以目前的
+    Python 加 PYTHONNOUSERSITE=1 重新執行。已在目標環境、或已重新執行過（標記＝自己的 pid）就直接返回。"""
+    if os.environ.get("MH_ASR_REEXEC") == str(os.getpid()):
+        return
+    import _asr_env
+    info = _asr_env.resolve_python()
+    env = dict(os.environ, MH_ASR_REEXEC=str(os.getpid()))
+    args = [os.path.abspath(__file__), *argv]
+    if info["source"] == "venv":
+        # 用 symlink 指到的實際目錄：執行途中升級環境時，已在跑的 worker 不會混到新環境的套件
+        venv = os.path.realpath(info["venv"])
+        if os.path.realpath(sys.prefix) == venv:
+            return
+        py = os.path.join(venv, "bin", "python")
+        sys.stdout.flush()
+        try:
+            os.execve(py, [py, *args], env)
+        except OSError as e:
+            print(f"⚠ 轉錄環境的 Python 執行不了（{e.strerror or e}）", file=sys.stderr, flush=True)
+    _asr_env.warn_not_ready(info)
+    if sys.flags.no_user_site:
+        return
+    env["PYTHONNOUSERSITE"] = "1"
+    try:
+        os.execve(sys.executable, [sys.executable, *args], env)
+    except OSError as e:
+        print(f"⚠ 沒辦法排除使用者套件重新執行（{e.strerror or e}），照原本的環境繼續", file=sys.stderr, flush=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["run"]:
+        switch_python(sys.argv[1:])
     sys.exit(main())
