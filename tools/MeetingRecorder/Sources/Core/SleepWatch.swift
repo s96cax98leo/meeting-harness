@@ -81,8 +81,9 @@ struct AudioLagCorrector {
         if let last = k.lastEnd, end > last, end - last <= audioMaxSampleSeconds { k.length = end - last }
 
         if k.applied > 0, k.applied - lag >= audioAheadResetSeconds - 1e-9 {
-            // 時間戳恢復就取消補正；仍然落後代表當初補多了（第一個聲音晚送達），改照現在的落後
-            k.applied = lag > audioLagThresholdSeconds ? lag - (k.usualLag ?? 0) : 0
+            // 時間戳恢復就取消補正；仍然落後代表當初補多了（第一個聲音晚送達），改照現在的落後。
+            // 醒後檢查中還分不清是落後還是壅塞：先取消，交給下面的檢查決定
+            k.applied = k.wokeAt == nil && lag > audioLagThresholdSeconds ? lag - (k.usualLag ?? 0) : 0
         }
         if let d = k.wokeAt {
             if lag - k.applied > audioLagThresholdSeconds {
