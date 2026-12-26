@@ -52,6 +52,12 @@ class HeldAudioStatic(rf.RFStatic):
         self.assertRegex(settled, r"\baudioLag\.offset\(")
         self.assertIsNone(re.search(r"\bpaused\b|\bgate\b", settled), "算補正值不得因暫停而略過")
 
+    # 晚到的聲音可能以新格式寫進舊段：交給 AVAssetWriter 之前要先轉成這段原本的格式，否則會變調
+    def test_audio_format_matched_before_append(self):
+        src = rf.CAPTURE / "SegmentWriter.swift"
+        r2.assert_in_order(self, r2.body(self, r2.code(self, src), "append", where=src.name),
+                           ["audioFormats[i].matched(", "inputs[i].append("], "寫檔")
+
 
 if __name__ == "__main__":
     unittest.main()

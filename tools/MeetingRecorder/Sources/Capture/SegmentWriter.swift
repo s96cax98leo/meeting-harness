@@ -30,6 +30,8 @@ final class SegmentWriter {
     /// 視訊 PTS 不是嚴格遞增（或早於段落起點）而丟掉的 sample 數。
     private(set) var droppedNonMonotonic = 0
     private(set) var appended = [0, 0, 0]
+    /// 各路聲音在這一段的格式：換了格式的聲音先轉回來再寫（影片那一格不用）。
+    private var audioFormats = [SegmentAudioFormat(), SegmentAudioFormat(), SegmentAudioFormat()]
     /// 換段後：各 input 是否已看到屬於下一段的 sample（三個都看到就可以收尾，design §7.2 第 5 步）。
     var sawPast: Set<SegmentTrack> = []
     var failureReported = false
@@ -122,7 +124,8 @@ final class SegmentWriter {
             droppedNotReady[i] += 1
             return .dropped
         }
-        guard inputs[i].append(sb) else {
+        guard let out = track == .video ? sb : audioFormats[i].matched(sb) else { return .ok }     // 轉換中，下一個一起寫
+        guard inputs[i].append(out) else {
             return writer.status == .failed ? .failed : .dropped
         }
         appended[i] += 1
@@ -158,8 +161,9 @@ final class SegmentWriter {
 
     /// 丟棄數的 log 文字。
     var dropSummary: String {
-        "未 ready 丟棄 影片 \(droppedNotReady[0])／系統聲音 \(droppedNotReady[1])／麥克風 \(droppedNotReady[2])，"
-            + "影片 PTS 非遞增丟棄 \(droppedNonMonotonic)"
+        let failures = audioFormats.reduce(0) { $0 + $1.failures }
+        return "未 ready 丟棄 影片 \(droppedNotReady[0])／系統聲音 \(droppedNotReady[1])／麥克風 \(droppedNotReady[2])，"
+            + "影片 PTS 非遞增丟棄 \(droppedNonMonotonic)" + (failures == 0 ? "" : "，聲音格式轉換失敗 \(failures)（該處可能變調）")
     }
 }
 

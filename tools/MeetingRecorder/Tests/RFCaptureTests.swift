@@ -1,6 +1,7 @@
 // recorder-fixes 的 capture 子計劃（specs/recorder-fixes/sub/capture/spec.md §4；條號 C-4.x.y）：
 // 睡眠換段、聲音時間戳補正、無聲告警與解除、音訊檢查重試、有聲音的視窗排前面。
 // 時間單位為秒；app、路徑、時刻都是範例值。
+import AVFoundation
 import CoreMedia
 import Foundation
 
@@ -47,6 +48,10 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFSchedulerDeviceChangeWaitsForHeldAudio", testRFSchedulerDeviceChangeWaitsForHeldAudio),
     ("testRFSchedulerPauseKeepsAwaitingAudio", testRFSchedulerPauseKeepsAwaitingAudio),
     ("testRFSchedulerAwaitingAcrossSwitches", testRFSchedulerAwaitingAcrossSwitches),
+    ("testRFSchedulerFormatChangeKeepsAwaitingAudio", testRFSchedulerFormatChangeKeepsAwaitingAudio),
+    ("testRFSegmentAudioFormatConverts", testRFSegmentAudioFormatConverts),
+    ("testRFSegmentAudioFormatWritten", testRFSegmentAudioFormatWritten),
+    ("testRFSegmentAudioFormatGap", testRFSegmentAudioFormatGap),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
     ("testRFSleepLedger", testRFSleepLedger),
@@ -1223,4 +1228,136 @@ func testRFSchedulerAwaitingAcrossSwitches() throws {
     _ = again.handle(.writerFailed(segment: 1))
     mrtExpect(!again.isOld(1) && again.isOld(2), "第 1 段寫檔失敗：只拿掉它")
     mrtEqual(again.handle(mrtS(.system, 102, 102.02)), [.write(segment: 2, track: .system)], "第 2 段照收")
+}
+
+/// 等聲音時一路以新格式送到而換段：另一路晚到的聲音仍照起點分到前兩段，不丟。
+func testRFSchedulerFormatChangeKeepsAwaitingAudio() throws {
+    var s = mrtRFAwaitingScheduler()
+    mrtEqual(s.handle(mrtS(.system, 102.6, 102.62, formatChanged: true)),
+             [.open(segment: 3, reason: .formatChange, boundary: 102.6), .write(segment: 3, track: .system)], "換段時不收舊段")
+    mrtEqual(s.handle(mrtS(.mic, 100, 100.02)), [.write(segment: 1, track: .mic)], "寫進第 1 段")
+    mrtEqual(s.handle(mrtS(.mic, 102, 102.02)), [.write(segment: 2, track: .mic), .finish(segment: 1)],
+             "寫進第 2 段；三路都過了第 1 段的收尾點才收它")
+}
+
+struct MRTRFPCM { let rate: Double, channels: Int, interleaved: Bool, kind: MRTSampleKind }
+
+/// 起點 start、長 20 毫秒的 500 Hz 正弦波；相位照絕對時刻算，任何一點都能獨立核對。
+func mrtRFTone(_ f: MRTRFPCM, _ start: Double) -> CMSampleBuffer? {
+    guard let sb = mrtMakeAudioBuffer(sampleRate: f.rate, channels: f.channels, interleaved: f.interleaved, kind: f.kind,
+                                      frames: Int(f.rate * 0.02), value: { i, _ in
+        0.5 * sin(2 * Double.pi * 500 * (start + Double(i) / f.rate))
+    }) else { return nil }
+    var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(f.rate)),
+                                    presentationTimeStamp: CMTime(seconds: start, preferredTimescale: 48_000), decodeTimeStamp: .invalid)
+    var out: CMSampleBuffer?
+    CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sb, sampleTimingEntryCount: 1,
+                                          sampleTimingArray: &timing, sampleBufferOut: &out)
+    return out
+}
+
+/// 第 ch 聲道的樣本值（-1…1）。
+func mrtRFSamples(_ sb: CMSampleBuffer, _ f: MRTRFPCM, channel ch: Int) -> [Double] {
+    let bytes = mrtR2Bytes(sb), n = CMSampleBufferGetNumSamples(sb)
+    return (0..<n).map { i in
+        let at = f.interleaved ? i * f.channels + ch : ch * n + i
+        return bytes.withUnsafeBytes {
+            f.kind == .int16 ? Double($0.loadUnaligned(fromByteOffset: at * 2, as: Int16.self)) / 32768
+                : Double($0.loadUnaligned(fromByteOffset: at * 4, as: Float32.self))
+        }
+    }
+}
+
+/// 同一段裡聲音換了格式：轉成這段原本的格式再寫，音高、時刻、長度都不變（C-4.1.21）。
+func testRFSegmentAudioFormatConverts() throws {
+    let mic48 = MRTRFPCM(rate: 48_000, channels: 1, interleaved: true, kind: .int16)
+    let mic24 = MRTRFPCM(rate: 24_000, channels: 1, interleaved: true, kind: .int16)
+    let mic16 = MRTRFPCM(rate: 16_000, channels: 1, interleaved: true, kind: .float32)
+    let sys48 = MRTRFPCM(rate: 48_000, channels: 2, interleaved: false, kind: .float32)
+    let sys24 = MRTRFPCM(rate: 24_000, channels: 2, interleaved: false, kind: .float32)
+    let mono24 = MRTRFPCM(rate: 24_000, channels: 1, interleaved: true, kind: .float32)
+    let cases: [(String, MRTRFPCM, MRTRFPCM)] = [
+        ("麥克風 48→24 kHz", mic48, mic24), ("麥克風 24→48 kHz", mic24, mic48), ("麥克風 48→16 kHz 浮點", mic48, mic16),
+        ("系統聲音 48→24 kHz", sys48, sys24), ("系統聲音變單聲道", sys48, mono24), ("單聲道變雙聲道", mono24, sys48),
+    ]
+    for (name, first, later) in cases {
+        var m = SegmentAudioFormat()
+        guard let a = mrtRFTone(first, 99.98), let want = CMSampleBufferGetFormatDescription(a) else {
+            mrtFail("\(name)：前提：自建緩衝失敗", file: #fileID, line: #line); continue
+        }
+        mrtExpect(m.matched(a) === a, "\(name)：格式沒變就原樣交出")
+        var frames = 0, worst = 0.0, next = 100.0
+        for k in 0..<50 {
+            guard let sb = mrtRFTone(later, 100 + Double(k) * 0.02) else { mrtFail("\(name)：前提", file: #fileID, line: #line); break }
+            guard let out = m.matched(sb) else { continue }
+            guard let fd = CMSampleBufferGetFormatDescription(out), CMFormatDescriptionEqual(fd, otherFormatDescription: want) else {
+                mrtFail("\(name)：交出的格式應與這段第一個聲音相同", file: #fileID, line: #line); break
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(out).seconds
+            mrtNear(pts, next, tol: 1e-4, "\(name)：前後相接")
+            for ch in 0..<first.channels {
+                for (i, v) in mrtRFSamples(out, first, channel: ch).enumerated() where frames + i > Int(first.rate * 0.005) {
+                    worst = max(worst, abs(v - 0.5 * sin(2 * Double.pi * 500 * (pts + Double(i) / first.rate))))
+                }
+            }
+            frames += CMSampleBufferGetNumSamples(out)
+            next = pts + Double(CMSampleBufferGetNumSamples(out)) / first.rate
+        }
+        mrtNear(Double(frames) / first.rate, 1.0, tol: 0.005, "\(name)：1 秒仍是 1 秒")
+        mrtExpect(worst < 0.03, "\(name)：與原本的波形最多差 \(worst)")
+        mrtEqual(m.failures, 0, "\(name)：沒有轉換失敗")
+    }
+}
+
+/// 真的寫成 AAC 再解碼：前 0.5 秒 48 kHz、之後 24 kHz，整段仍是 500 Hz、2 秒（不轉換時後半會變 1000 Hz、只剩一半長）。
+func testRFSegmentAudioFormatWritten() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("mrt-format-\(UUID().uuidString).mov")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 128_000,
+    ])
+    writer.add(input)
+    mrtExpect(writer.startWriting(), "前提：開得了檔")
+    writer.startSession(atSourceTime: CMTime(value: 100, timescale: 1))
+    var m = SegmentAudioFormat()
+    for k in 0..<100 {
+        let f = MRTRFPCM(rate: k < 25 ? 48_000 : 24_000, channels: 1, interleaved: true, kind: .int16)
+        guard let sb = mrtRFTone(f, 100 + Double(k) * 0.02) else { mrtFail("前提：自建緩衝失敗", file: #fileID, line: #line); return }
+        guard let out = m.matched(sb) else { continue }
+        while !input.isReadyForMoreMediaData, writer.status == .writing { usleep(1000) }
+        mrtExpect(input.append(out), "第 \(k) 個寫得進去")
+    }
+    input.markAsFinished()
+    let done = DispatchSemaphore(value: 0)
+    writer.finishWriting { done.signal() }
+    done.wait()
+    mrtEqual(writer.status, .completed, "收尾")
+
+    let file = try AVAudioFile(forReading: url)
+    guard let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+        mrtFail("前提：解碼緩衝", file: #fileID, line: #line); return
+    }
+    try file.read(into: pcm)
+    let rate = file.processingFormat.sampleRate
+    mrtNear(Double(pcm.frameLength) / rate, 2.0, tol: 0.05, "長度")
+    guard let p = pcm.floatChannelData?[0], Double(pcm.frameLength) > 1.8 * rate else {
+        mrtFail("解碼出的聲音不夠長", file: #fileID, line: #line); return
+    }
+    let part = (Int(0.8 * rate)..<Int(1.8 * rate)).map { p[$0] }
+    mrtNear(Double(zip(part, part.dropFirst()).filter { ($0 < 0) != ($1 < 0) }.count) / 2, 500, tol: 5, "換格式之後的音高")
+}
+
+/// 轉換中時間戳跳開：從新的時間戳重新起算；換回原本的格式就原樣交出。
+func testRFSegmentAudioFormatGap() throws {
+    let a = MRTRFPCM(rate: 48_000, channels: 1, interleaved: true, kind: .int16)
+    let b = MRTRFPCM(rate: 24_000, channels: 1, interleaved: true, kind: .int16)
+    var m = SegmentAudioFormat()
+    guard let first = mrtRFTone(a, 10), let x = mrtRFTone(b, 10.02), let y = mrtRFTone(b, 13), let back = mrtRFTone(a, 13.02) else {
+        mrtFail("前提：自建緩衝失敗", file: #fileID, line: #line); return
+    }
+    _ = m.matched(first)
+    mrtNear(m.matched(x).map { CMSampleBufferGetPresentationTimeStamp($0).seconds }, 10.02, tol: 1e-4)
+    mrtNear(m.matched(y).map { CMSampleBufferGetPresentationTimeStamp($0).seconds }, 13, tol: 1e-4, "空檔要保留")
+    mrtExpect(m.matched(back) === back, "換回原本的格式")
 }
