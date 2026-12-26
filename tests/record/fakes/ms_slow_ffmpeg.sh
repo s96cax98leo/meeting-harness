@@ -16,6 +16,8 @@
 #   MS_REAL_FFMPEG        真的 ffmpeg 路徑（沒設時取 PATH 上第一個不是本檔的 ffmpeg）
 set -uo pipefail
 now() { perl -MTime::HiRes=time -e 'printf "%.6f", time'; }
+# 一行一次寫完：printf 的長行會分幾次寫，並行呼叫時互插，讀的人會遇到不完整的 UTF-8
+put() { perl -e 'open(my $f, ">>", $ARGV[0]) or exit 1; syswrite($f, $ARGV[1] . "\n")' "${log}" "$1"; }
 args=("$@")
 joined="$(printf '%s\x1f' "$@")"
 cls=audio
@@ -40,7 +42,7 @@ if [[ -n "${MS_FFMPEG_WATCH:-}" ]]; then
   for f in "${MS_FFMPEG_WATCH}"/*.wav; do [[ -f "${f}" ]] && wav=1 && break; done
 fi
 log="${MS_FFMPEG_LOG:-}"
-[[ -n "${log}" ]] && printf '%s START %s %s %s\n' "$(now)" "${cls}" "${wav}" "${joined}" >> "${log}"
+[[ -n "${log}" ]] && put "$(printf '%s START %s %s %s' "$(now)" "${cls}" "${wav}" "${joined}")"
 hit() { # <清單> <分類>
   local IFS=,
   local x
@@ -53,7 +55,7 @@ hit() { # <清單> <分類>
 }
 if hit "${MS_FFMPEG_FAIL_ON:-}" "${cls}"; then
   echo "ms_slow_ffmpeg.sh：模擬 ${cls} 步驟失敗" >&2
-  [[ -n "${log}" ]] && printf '%s END %s 1\n' "$(now)" "${cls}" >> "${log}"
+  [[ -n "${log}" ]] && put "$(printf '%s END %s 1' "$(now)" "${cls}")"
   exit 1
 fi
 if hit "${MS_FFMPEG_SLOW_ON:-}" "${cls}"; then
@@ -69,5 +71,5 @@ if [[ -z "${real}" ]]; then
 fi
 "${real:-ffmpeg}" "${args[@]}"
 rc=$?
-[[ -n "${log}" ]] && printf '%s END %s %s\n' "$(now)" "${cls}" "${rc}" >> "${log}"
+[[ -n "${log}" ]] && put "$(printf '%s END %s %s' "$(now)" "${cls}" "${rc}")"
 exit "${rc}"
