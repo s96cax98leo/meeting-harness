@@ -1,4 +1,5 @@
-// Trigger/AbnormalStop.swift —— 選單 app 啟動時偵測上次錄製異常中止（meeting-speed spec §4.16.2、§3.10；D3 b、E2）。
+// Trigger/AbnormalStop.swift —— 選單 app 啟動時與執行中偵測錄製異常中止（meeting-speed spec §4.16.2、§3.10；D3 b、E2；
+// recorder-fixes app spec B2-3、B2-4：錄製中消失也算，執行中由快照連續兩份成立才通知）。
 // 只讀共享狀態檔 record.status.json：kill(status.pid, 0) 判斷程序是否還在、status.session 是否為存在的目錄、
 // 段落是否待收尾，交給 Core 的 abnormalStopSession 判定；不讀 record.pid（E2）。
 // 成立時發一則 abnormalStopNotification 的通知（只寫場次代號，不含場次名或路徑；spec §4.12、§6 第 17 條），
@@ -31,10 +32,21 @@ func abnormalStopSegmentsPending(session: String) -> Bool {
     return fin["finishedAt"] == nil
 }
 
-/// 啟動時的偵測與「收尾」動作的執行端。同一場只跑一個 finish。
+/// 狀態檔那一場是否異常中止；是就回場次路徑。啟動檢查與背景快照共用。
+/// EPERM（無權限送訊號）視同程序還在，與 record.sh 一致；只有 phase 符合而且程序已不在時才讀場次目錄。
+func abnormalStopCandidate(_ status: RecordStatus) -> String? {
+    guard status.phase == .recording || status.phase == .stopping, status.pid > 0 else { return nil }
+    let alive = kill(status.pid, 0) == 0 || errno == EPERM
+    guard !alive, !status.session.isEmpty, isDirectoryPath(status.session) else { return nil }
+    return abnormalStopSession(status: status, pidAlive: alive, sessionExists: true,
+                               segmentsPending: abnormalStopSegmentsPending(session: status.session))
+}
+
+/// 啟動時與執行中的偵測，以及「收尾」動作的執行端。同一場只跑一個 finish。
 final class AbnormalStopHandler {
     private let home: URL
     private var finishing = Set<String>()
+    private var watch = AbnormalStopWatch()
 
     init(home: URL) {
         self.home = home
@@ -42,15 +54,22 @@ final class AbnormalStopHandler {
 
     private var logURL: URL { home.appendingPathComponent("record.log") }
 
-    /// spec §4.16.2：讀 record.status.json、kill(status.pid, 0)、場次目錄、段落待收尾 → abnormalStopSession；
-    /// 回非 nil 才發通知（不自動收尾）。EPERM（無權限送訊號）視同程序還在，與 record.sh 一致。
+    /// spec §4.16.2：啟動時讀一次 record.status.json，判定異常中止就發通知（不自動收尾）；記下這一場，執行中不再重複通知。
     func checkOnLaunch() {
-        guard let status = readStatus(home.appendingPathComponent("record.status.json")) else { return }
-        let alive = status.pid > 0 && (kill(status.pid, 0) == 0 || errno == EPERM)
-        let sessionExists = !status.session.isEmpty && isDirectoryPath(status.session)
-        let pending = sessionExists && abnormalStopSegmentsPending(session: status.session)
-        guard let session = abnormalStopSession(status: status, pidAlive: alive, sessionExists: sessionExists,
-                                                segmentsPending: pending) else { return }
+        guard let status = readStatus(home.appendingPathComponent("record.status.json")),
+              let session = abnormalStopCandidate(status) else { return }
+        watch.markNotified(status.runId)
+        announce(status, session: session)
+    }
+
+    /// 執行中的檢查（recorder-fixes app spec B2-4）：每次套用快照都呼叫；session＝快照判定異常中止的場次（nil＝沒有）。
+    /// 連續兩份快照都成立才通知，同一場只通知一次；一樣不自動收尾。
+    func observe(_ status: RecordStatus?, session: String?, seq: Int) {
+        guard watch.observe(runId: session == nil ? nil : status?.runId, seq: seq), let status, let session else { return }
+        announce(status, session: session)
+    }
+
+    private func announce(_ status: RecordStatus, session: String) {
         let label = sessionCodeLabel(startedAt: status.startedAt, runId: status.runId)
         let note = abnormalStopNotification(label: label)
         let log = Logger(path: logURL.path, append: true)

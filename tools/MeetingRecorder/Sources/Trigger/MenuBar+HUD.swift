@@ -19,7 +19,7 @@ extension MenuBarController {
 
     /// HUD 顯示與否＝hudVisible（設定的 hudMode、圖示是否被擋住、目前外觀）；收尾中與之後不顯示
     func updateHUD(_ m: MenuBarModel) {
-        let settings = loadMenuBarSettings(home: home)
+        let settings = snapshotSettings
         // 「顯示錄製小窗」按過的那一場視同 always（不寫設定；換一場就失效；spec §4.41.3）
         let forced = hudForcedRunId != nil && hudForcedRunId == status?.runId
         let visible = hudVisible(mode: forced ? .always : settings.hudMode, obscured: iconObscured ?? false,

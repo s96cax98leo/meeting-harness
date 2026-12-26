@@ -20,20 +20,26 @@ extension MenuBarController {
                                        logPath: logURL.path))
     }
 
+    /// 停止路徑提早 return 前記一行（spec §4.10.3；內容由 Core stopPathLogLine 格式化）
+    func logStopSkip(_ line: String) {
+        Logger(path: logURL.path, append: true).line("\(isoNow()) \(line)")
+    }
+
     @objc func openSession() {
         guard let s = status?.session, !s.isEmpty else { return }
         NSWorkspace.shared.open(nearestExistingDirectory(s))
     }
 
     /// 狀態檔是收尾完成的場次時優先（最新），否則用 menubar.prefs.json 的 lastSession（spec §4.23.4）
-    func lastSessionPath() -> String? {
+    /// prefs 由呼叫端給：例行更新用快照的，使用者點選時讀最新的
+    func lastSession(_ prefs: MenuBarPrefs) -> String? {
         if let st = status, st.phase == .done, !st.session.isEmpty { return st.session }
-        if let s = prefsStore.current.lastSession, !s.isEmpty { return s }
+        if let s = prefs.lastSession, !s.isEmpty { return s }
         return nil
     }
 
     @objc func showLastSession() {
-        guard let s = lastSessionPath() else { return }
+        guard let s = lastSession(prefsStore.current) else { return }
         revealSessionProduct(s)
     }
 

@@ -55,7 +55,7 @@ func defaultInputDeviceRunningSomewhere() -> Bool? {
 
 final class MeetingDetector {
     private let home: URL
-    /// 設定的 meetingDetect（每次輪詢重讀，設定視窗改了立即生效）
+    /// 設定的 meetingDetect（取自選單最近一份快照，設定視窗改了約 1 秒內生效）
     private let enabled: () -> Bool
     /// menu bar 看到的錄製中（含準備中、收尾中）；與 record.lock 任一成立就不提示
     private let recordingInProgress: () -> Bool

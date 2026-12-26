@@ -185,8 +185,11 @@ final class AutoPrepRunner {
     private func finished(session: String, prepRunId: String, label: String, code: Int32, runId: String?) {
         running = nil
         let stateURL = URL(fileURLWithPath: session, isDirectory: true).appendingPathComponent(".pipeline-state.json")
-        let outcome = prepOutcome(pipelineState: try? Data(contentsOf: stateURL), runId: prepRunId)
-        let note = prepNotification(outcome: outcome, exitCode: code, label: label)
+        let state = try? Data(contentsOf: stateURL)
+        let outcome = prepOutcome(pipelineState: state, runId: prepRunId)
+        // 沒有會議聲音、沒有人聲時換通知文字（recorder-fixes app spec A4-4）
+        let note = prepNotification(outcome: outcome, exitCode: code, label: label,
+                                    notice: prepNotice(pipelineState: state, runId: prepRunId))
         post(title: note.title, body: note.body, kind: outcome == .ok && code == 0 ? .completion : .failure, runId: runId)
         startNext()
     }

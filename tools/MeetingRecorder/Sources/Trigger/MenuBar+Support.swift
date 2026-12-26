@@ -5,11 +5,6 @@ import AppKit
 
 // MARK: - 膠囊與通知的小工具
 
-/// 告警類中 t 最大的一筆的訊息（menuBarAccessibilityLabel 的 alertText；§4.38.7）
-func latestAlertMessage(_ st: RecordStatus?) -> String? {
-    st?.warnings.filter { $0.kind.isAlert }.max(by: { $0.t < $1.t })?.message
-}
-
 /// DarkroomColor 的 "#RRGGBB" → sRGB NSColor（Core 不 import AppKit，只放字串；spec §3.20）。格式不對時用 labelColor。
 func darkroomColor(_ hex: String) -> NSColor {
     let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
@@ -62,17 +57,26 @@ func backgroundCancelRefusalText(_ r: BackgroundCancelRefusal) -> String {
     }
 }
 
-/// 告警通知的內文（spec §4.39.3）：依種類用固定句，不帶場次名、視窗標題或檔名
+/// 告警通知的內文（spec §4.39.3）：依種類用固定句，不帶場次名、視窗標題或檔名；無聲的秒數取自 Core 的門檻
 func alertNotificationBody(_ kind: WarningKind) -> String {
     switch kind {
-    case .silenceSystem: return "系統聲音已連續 15 秒幾乎沒有聲音：檢查會議 app 的輸出與音量"
-    case .silenceMic: return "麥克風已連續 15 秒幾乎沒有聲音：檢查麥克風是否被拔掉或靜音"
+    case .silenceSystem:
+        return "系統聲音已連續 \(Int(silenceAlertSeconds)) 秒幾乎沒有聲音：檢查會議 app 的輸出與音量"
+    case .silenceMic:
+        return "麥克風已連續 \(Int(silenceAlertSeconds)) 秒幾乎沒有聲音：檢查麥克風是否被拔掉或靜音"
     case .black: return "會議視窗畫面已連續 5 秒全黑：確認會議畫面是否正常（錄製照常進行）"
     case .suspended: return "會議視窗的擷取已暫停超過 5 秒（多半是被最小化）：把視窗還原"
     case .diskLow: return "磁碟可用空間低於 2 GB，已自動停止並收尾"
     case .segmentWriteFailed: return "段落寫檔失敗，檔案保留；詳見 record.log"
     case .deviceChange, .audioFormatChange: return "錄製中有新狀況，打開選單看詳情"
     }
+}
+
+/// 「錄其他視窗」的說明列（讀取中、取不到、沒有可錄的視窗）；不可點
+func placeholder(_ title: String) -> NSMenuItem {
+    let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    i.isEnabled = false
+    return i
 }
 
 /// 「錄其他視窗」每一列帶的視窗資訊

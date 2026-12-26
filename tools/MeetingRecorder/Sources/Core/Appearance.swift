@@ -80,7 +80,33 @@ func menuBarAccessibilityLabel(appearance: MenuBarAppearance, alertBadge: Bool, 
     }
 }
 
-let hudAlertExpandSeconds: Double = 8        // 新告警時 HUD 自動展開的秒數（§4.40.7）
+/// 決定選單列圖示長相的全部輸入（recorder-fixes app spec A3-1–A3-3；adr-app-icon-redraw.md）。
+/// 與上次設圖時相同就不必重設圖；設圖會觸發外觀監聽，每次都設會變成重畫迴圈。
+struct MenuBarIconKey: Equatable {
+    let appearance: MenuBarAppearance
+    let alertBadge: Bool
+    /// 實際畫出來的計時；沒畫（設定關掉、或該外觀不顯示計時）為 ""
+    let timer: String
+    let dark: Bool
+    let increaseContrast: Bool
+    let reduceTransparency: Bool
+}
+
+/// 待機圖是 template，由系統上色：深淺色、對比、透明度固定為 false，外觀怎麼變 key 都不變。
+func menuBarIconKey(_ m: MenuBarModel, dark: Bool, increaseContrast: Bool, reduceTransparency: Bool,
+                    showTimer: Bool) -> MenuBarIconKey {
+    let style = menuBarCapsuleStyle(m.appearance, alertBadge: m.alertBadge, dark: dark, increaseContrast: increaseContrast)
+    let drawn = style.shape != .templateSymbol
+    return MenuBarIconKey(appearance: m.appearance, alertBadge: m.alertBadge,
+                          timer: drawn && style.showsTimer && showTimer ? m.timerText : "",
+                          dark: drawn && dark, increaseContrast: drawn && increaseContrast,
+                          reduceTransparency: drawn && reduceTransparency)
+}
+
+/// 外觀監聽觸發的重畫最短間隔（秒）；被略過的那一次由每秒的更新補上。
+let appearanceRedrawMinInterval: Double = 0.5
+
+let hudAlertExpandSeconds: Double = 8       // 新告警時 HUD 自動展開的秒數（§4.40.7）
 let hudCollapseDelaySeconds: Double = 0.6    // 滑鼠離開後收合的延遲
 let hudAnimationSeconds: Double = 0.2        // 展開／收合動畫；「減少動態效果」時不做動畫
 let levelMeterRefreshSeconds: Double = 0.5
