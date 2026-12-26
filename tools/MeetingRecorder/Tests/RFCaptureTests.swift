@@ -10,6 +10,8 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFSchedulerWakePriority", testRFSchedulerWakePriority),
     ("testRFSchedulerWakeMergeAndPause", testRFSchedulerWakeMergeAndPause),
     ("testRFSchedulerWakeClearedByOtherSwitch", testRFSchedulerWakeClearedByOtherSwitch),
+    ("testRFSchedulerHeldAudioSleep", testRFSchedulerHeldAudioSleep),
+    ("testRFSchedulerHeldAudioOtherSwitch", testRFSchedulerHeldAudioOtherSwitch),
     ("testRFAudioLagBehind", testRFAudioLagBehind),
     ("testRFAudioLagRecovers", testRFAudioLagRecovers),
     ("testRFAudioLagQueuedBeforeWake", testRFAudioLagQueuedBeforeWake),
@@ -172,6 +174,55 @@ func testRFSchedulerWakeClearedByOtherSwitch() throws {
     mrtEqual(mrtRFOpens(r.handle(mrtS(.video, 40, 40))), [.open(segment: 2, reason: .resume, boundary: 40)], "原因維持 resume")
     mrtEqual(r.wakePoint, nil, "resume 開的新段清掉 D")
     mrtEqual(mrtRFOpens(r.handle(mrtS(.video, 41, 41))), [], "不因同一次睡眠多換一段")
+}
+
+// C-4.1.21：影片先開新段時，段落起點提早到還留著的聲音（不早於 D），放出時才寫得進新段
+func testRFSchedulerHeldAudioSleep() throws {
+    func opened(held: Double?) -> (SegmentScheduler, [SchedulerAction]) {
+        var s = mrtRFScheduler()
+        _ = s.handle(.wake(at: 30))
+        s.heldAudioStart = held
+        let actions = s.handle(mrtS(.video, 31, 31))
+        return (s, actions)
+    }
+    var (s, actions) = opened(held: 30.25)
+    mrtEqual(actions, [.open(segment: 2, reason: .sleep, boundary: 30.25), .write(segment: 2, track: .video)],
+             "起點＝留著的聲音的起點")
+    mrtEqual(s.wakePoint, nil, "換段後清掉 D")
+    s.heldAudioStart = nil
+    mrtEqual(s.handle(mrtS(.system, 30.25, 30.27)), [.write(segment: 2, track: .system)], "放出的第一個聲音只進新段，不丟、不進舊段")
+    mrtEqual(mrtRFOpens(s.handle(mrtS(.video, 90, 90))), [], "還沒到新段起點＋60")
+    mrtEqual(mrtRFOpens(s.handle(mrtS(.video, 90.25, 90.25))), [.open(segment: 3, reason: .periodic, boundary: 90.25)],
+             "定期換段從提早後的起點算")
+
+    mrtEqual(mrtRFOpens(opened(held: 29.5).1), [.open(segment: 2, reason: .sleep, boundary: 30)], "不早於 D")
+    mrtEqual(mrtRFOpens(opened(held: 31.5).1), [.open(segment: 2, reason: .sleep, boundary: 31)], "留著的比較晚：不得往後延")
+    mrtEqual(mrtRFOpens(opened(held: nil).1), [.open(segment: 2, reason: .sleep, boundary: 31)], "沒有留著的聲音")
+}
+
+// C-4.1.21：同上，新段由繼續或 writer 失敗開；繼續時不早於停止點 E，沒睡過時不提早
+func testRFSchedulerHeldAudioOtherSwitch() throws {
+    func resumed(held: Double) -> [SchedulerAction] {
+        var s = mrtRFScheduler()
+        _ = s.handle(mrtS(.system, 20, 20.5))      // 停止點 E＝20.5
+        _ = s.handle(.pause)
+        _ = s.handle(.resume)
+        s.heldAudioStart = held
+        return mrtRFOpens(s.handle(mrtS(.video, 40, 40)))
+    }
+    mrtEqual(resumed(held: 39.5), [.open(segment: 2, reason: .resume, boundary: 39.5)], "繼續：提早到留著的聲音")
+    mrtEqual(resumed(held: 20.25), [.open(segment: 2, reason: .resume, boundary: 20.5)], "繼續：不早於停止點 E")
+
+    func failed(wake: Double?, held: Double) -> [SchedulerAction] {
+        var s = mrtRFScheduler()
+        if let wake { _ = s.handle(.wake(at: wake)) }
+        _ = s.handle(.writerFailed(segment: 1))
+        s.heldAudioStart = held
+        return mrtRFOpens(s.handle(mrtS(.video, 31, 31)))
+    }
+    mrtEqual(failed(wake: 30, held: 30.25), [.open(segment: 2, reason: .writerFailure, boundary: 30.25)], "writer 失敗：提早到留著的聲音")
+    mrtEqual(failed(wake: 30, held: 29.5), [.open(segment: 2, reason: .writerFailure, boundary: 30)], "writer 失敗：不早於 D")
+    mrtEqual(failed(wake: nil, held: 30.25), [.open(segment: 2, reason: .writerFailure, boundary: 31)], "沒有等待換段的睡眠：不提早")
 }
 
 // C-4.1.6
