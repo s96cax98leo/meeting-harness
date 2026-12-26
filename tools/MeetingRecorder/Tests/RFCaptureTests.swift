@@ -32,6 +32,12 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFAudioLagRecoveredButCongested", testRFAudioLagRecoveredButCongested),
     ("testRFSleepLedgerTwoSleepsOneSegment", testRFSleepLedgerTwoSleepsOneSegment),
     ("testRFSleepLedgerRounding", testRFSleepLedgerRounding),
+    ("testRFAudioHoldForwardLagAligned", testRFAudioHoldForwardLagAligned),
+    ("testRFAudioHoldCongestionKeepsTimestamps", testRFAudioHoldCongestionKeepsTimestamps),
+    ("testRFAudioHoldPassesOldAudio", testRFAudioHoldPassesOldAudio),
+    ("testRFAudioHoldReleasedUndecided", testRFAudioHoldReleasedUndecided),
+    ("testRFAudioHoldThenWentBack", testRFAudioHoldThenWentBack),
+    ("testRFAudioHoldTracksIndependent", testRFAudioHoldTracksIndependent),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
     ("testRFSleepLedger", testRFSleepLedger),
@@ -567,6 +573,128 @@ func testRFAudioLagRecoveredButCongested() throws {
     let heard = mrtRFHear(&c, real: 104.08, count: 200, notBefore: 106.13)
     mrtNear(mrtRFNewSegmentError(heard, from: 104.06), 0, tol: 0.3, "新段第一個聲音要對齊，否則整段錯開")
     mrtEqual(heard.last?.offset, 0, "送達恢復正常後回到 0")
+}
+
+/// 寫檔看到的一個聲音：real＝真正的結束時刻，end＝寫檔用的結束時間戳，at＝交給寫檔的時刻。
+struct RFWritten {
+    let real: Double, end: Double, at: Double
+}
+
+/// 照錄製實例的接法跑一遍：每個聲音先算補正，再經 AudioHold 決定現在寫、還是先留著。
+struct RFAudioPath {
+    var lag = AudioLagCorrector()
+    var hold = AudioHold<Double>()
+    var written: [RFWritten] = []
+
+    mutating func wake(at d: Double) {
+        take(hold.release(.system), at: d)
+        lag.wake(at: d)
+        hold.wake(at: d)
+    }
+
+    mutating func hear(real: Double, count: Int, behind: Double = 0, arrival: (Int, Double) -> Double = { _, r in r + 0.05 }) {
+        for i in 0..<count {
+            let r = real + Double(i) * 0.02, at = arrival(i, r), end = r - behind
+            let shift = lag.offset(.system, end: end, arrival: at)
+            take(hold.feed(.system, r, start: end - 0.02, end: end, arrival: at, shift: shift,
+                           undecided: lag.isUndecided(.system)), at: at, behind: behind)
+        }
+    }
+
+    mutating func take(_ ready: [AudioHold<Double>.Ready], at: Double, behind: Double = 0) {
+        written += ready.map { RFWritten(real: $0.item, end: $0.item - behind + $0.shift, at: at) }
+    }
+
+    /// 新段第一個聲音的誤差。
+    func newSegmentError(from d: Double) -> Double? { written.first { $0.end - 0.02 >= d - 1e-9 }.map { $0.end - $0.real } }
+}
+
+func mrtRFAwake(until end: Double = 99.98) -> RFAudioPath {
+    var p = RFAudioPath()
+    p.hear(real: end - 0.98, count: 50)
+    return p
+}
+
+// C-4.1.21：醒後等了落後的秒數才有聲音，時間戳接著睡前往前走；第一個聲音的原始起點已不早於 D，會進新段
+func testRFAudioHoldForwardLagAligned() throws {
+    for behind in [3.0, 11.0, 16.0] {
+        for late in [0.0, 0.8] {        // 第一個聲音另外晚送達
+            var p = mrtRFAwake()
+            p.wake(at: 100)
+            p.hear(real: 100.02 + behind, count: 200, behind: behind) { _, r in max(r + 0.05, 100.07 + behind + late) }
+            let msg = "落後 \(behind) 秒、晚 \(late) 秒"
+            mrtNear(p.newSegmentError(from: 100), 0, tol: 0.3, "\(msg)：新段第一個聲音要對齊")
+            mrtNear(p.written.last.map { $0.end - $0.real }, 0, tol: 0.5, "\(msg)：之後也對齊")
+            mrtEqual(p.written.count, 250, "\(msg)：一個都不能少")
+            mrtExpect(zip(p.written, p.written.dropFirst()).allSatisfy { $0.real < $1.real }, "\(msg)：順序不變")
+        }
+    }
+}
+
+// C-4.1.21：醒後壅塞、時間戳正確：留著的聲音照原本的時間戳寫，最多留 audioHoldMaxSeconds
+func testRFAudioHoldCongestionKeepsTimestamps() throws {
+    for rate in [1.5, 2.0, 10.0] {
+        var p = mrtRFAwake()
+        p.wake(at: 100)
+        p.hear(real: 100.02, count: 600) { i, r in max(r + 0.05, 103.07 + Double(i) * 0.02 / rate) }
+        mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) < 1e-9 }, "\(rate) 倍速送完：不得改時間戳")
+        mrtEqual(p.written.count, 650, "\(rate) 倍速送完：一個都不能少")
+        let waited = p.written.first { $0.real > 100 }.map { $0.at - 103.07 } ?? .infinity
+        mrtExpect(waited <= audioHoldMaxSeconds + 0.05, "\(rate) 倍速送完：最多留 \(audioHoldMaxSeconds) 秒，實際 \(waited)")
+    }
+}
+
+// C-4.1.21：早於 D 的聲音只會進舊段，要立刻寫，否則舊段收尾後就丟了
+func testRFAudioHoldPassesOldAudio() throws {
+    var never = mrtRFAwake()
+    mrtEqual(never.written.count, 50, "沒睡過：立刻寫")
+    never.hear(real: 100.0, count: 10) { _, r in r + 5 }
+    mrtEqual(never.written.count, 60, "沒睡過時晚到也立刻寫")
+
+    var p = mrtRFAwake(until: 96.98)
+    p.wake(at: 100)
+    p.hear(real: 97.00, count: 100) { i, _ in 100.01 + Double(i) * 0.002 }
+    mrtEqual(p.written.count, 150, "睡前排隊的聲音立刻寫")
+    mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) < 1e-9 }, "睡前排隊的聲音不改時間戳")
+}
+
+// C-4.1.21：還沒確認就暫停、停止、又睡著或不再有聲音：照原本的時間戳寫出，不得丟掉
+func testRFAudioHoldReleasedUndecided() throws {
+    var p = mrtRFAwake()
+    p.wake(at: 100)
+    p.hear(real: 111.02, count: 5, behind: 11)
+    mrtEqual(p.written.count, 50, "前提：5 個都先留著")
+    mrtEqual(p.hold.expired(.system, now: 111.07 + audioHoldMaxSeconds - 0.01).count, 0, "還沒到上限：繼續留")
+    var stopped = p
+    let out = stopped.hold.expired(.system, now: 111.07 + audioHoldMaxSeconds)
+    mrtEqual(out.map(\.item).count, 5, "到上限：全部寫出")
+    mrtExpect(out.allSatisfy { $0.shift == 0 }, "照原本的時間戳")
+    mrtEqual(stopped.hold.release(.system).count, 0, "只寫一次")
+    p.wake(at: 112)
+    mrtEqual(p.written.count, 55, "又睡一次之前先寫出")
+    p.hear(real: 128.02, count: 100, behind: 16)
+    mrtNear(p.newSegmentError(from: 112), 0, tol: 0.3, "第二次醒來重新判斷")
+}
+
+// C-4.1.21：留著的時間戳正確，接著的聲音才倒退：補正只套用在倒退之後
+func testRFAudioHoldThenWentBack() throws {
+    var p = mrtRFAwake()
+    p.wake(at: 100)
+    p.hear(real: 100.02, count: 5) { _, _ in 102.0 }
+    p.hear(real: 102.02, count: 100, behind: 11)
+    mrtEqual(p.written.count, 155, "一個都不能少")
+    mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) <= 0.05 }, "倒退之前的不補，之後的補 11 秒")
+}
+
+// C-4.1.21：兩路各自留、各自放
+func testRFAudioHoldTracksIndependent() throws {
+    var h = AudioHold<Int>()
+    h.wake(at: 100)
+    mrtEqual(h.feed(.system, 1, start: 100, end: 100.02, arrival: 111, shift: 0, undecided: true).count, 0, "系統聲音先留著")
+    mrtEqual(h.feed(.mic, 2, start: 100, end: 100.02, arrival: 100.07, shift: 0, undecided: false).map(\.item), [2], "麥克風立刻寫")
+    let ready = h.feed(.system, 3, start: 100.02, end: 100.04, arrival: 111.3, shift: 11, undecided: false)
+    mrtEqual(ready.map(\.item), [1, 3], "確認後照順序一起寫")
+    mrtEqual(ready.map(\.shift), [11, 11], "用確認後的補正值")
 }
 
 // C-4.1.8

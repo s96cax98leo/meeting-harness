@@ -108,12 +108,21 @@ class RFStatic(unittest.TestCase):
         return defs[0][1]
 
 
+def with_write_audio(blocks, funcs):
+    """聲音的區塊把判斷與寫檔放在 writeAudio（C-4.1.21：先留著的聲音晚點也走同一段）：在呼叫處展開它的本體再檢查。"""
+    out = []
+    for b in blocks:
+        at = b.find("writeAudio(")
+        out.append(b if at < 0 else b[:at] + "\n".join(funcs.get("writeAudio", [])) + b[at:])
+    return out
+
+
 class SleepStatic(RFStatic):
     # C-4.1.9
     def test_notice_sleep_called(self):
         session = r2.code(self, SESSION)
         callback = r2.body(self, session, "stream", must="ingest(", where=SESSION.name)
-        blocks = [b for b in blocks_after(callback, r"\bq\.async\s*\{") if "ingest(" in b]
+        blocks = [b for b in with_write_audio(blocks_after(callback, r"\bq\.async\s*\{"), sr.swift_functions(session)) if "ingest(" in b]
         self.assertGreaterEqual(len(blocks), 2, "sample 回呼應在 q 上處理畫面與聲音兩條路")
         for b in blocks:
             r2.assert_in_order(self, b, ["noticeSleep(", "ingest("], "sample 回呼在 q 上的區塊")
@@ -234,13 +243,28 @@ class SleepStatic(RFStatic):
                           (r"\brecordSleepEvent\(|\bsleepEvents\b", "寫紀錄"), (r"\bNotifier\b|\bsleepNotificationText\(", "通知")):
             self.assert_no_re(before, bad, f"暫停中不得{what}")
         # 暫停中的 sample 也要經過補正，檢查才會真的發生
-        audio = [b for b in blocks_after(r2.body(self, r2.code(self, SESSION), "stream", must="ingest(", where=SESSION.name),
-                                         r"\bq\.async\s*\{") if "onAudio(" in b]
+        session = r2.code(self, SESSION)
+        audio = [b for b in with_write_audio(blocks_after(r2.body(self, session, "stream", must="ingest(", where=SESSION.name),
+                                                          r"\bq\.async\s*\{"), sr.swift_functions(session)) if "onAudio(" in b]
         self.assertEqual(len(audio), 1, "聲音應只有一條處理路徑")
         r2.assert_in_order(self, audio[0], ["noticeSleep(", "correctedAudio(", "ingest("], "聲音回呼在 q 上的區塊")
         self.assert_no_re(audio[0][:audio[0].find("correctedAudio(")], r"\bpaused\b|\bgate\b", "補正之前不得因暫停而離開")
         corrected = r2.body(self, r2.code(self, SLEEP), "correctedAudio", where=SLEEP.name)
         self.assert_no_re(corrected, r"\bpaused\b|\bgate\b", "補正不得因暫停而略過")
+
+
+    # C-4.1.21：先留著的聲音在每一個可能不再有下一個聲音的地方都要寫出來，而且要在狀態改變之前
+    def test_held_audio_released(self):
+        session, sleep = r2.code(self, SESSION), r2.code(self, SLEEP)
+        r2.assert_in_order(self, r2.body(self, sleep, "noticeSleep", where=SLEEP.name),
+                           ["releaseHeldAudio()", "audioLag.wake(at:", "audioHold.wake(at:", ".wake(at: host))"], "又睡一次")
+        r2.assert_in_order(self, r2.body(self, session, "pauseRecording", where=SESSION.name),
+                           ["releaseHeldAudio()", "maxEnd", "scheduler.handle(.pause)"], "暫停")
+        r2.assert_in_order(self, r2.body(self, r2.code(self, STOP), "drainWriters", where=STOP.name),
+                           ["releaseHeldAudio()", "scheduler.handle(.stop)"], "停止")
+        self.assert_has("releaseHeldAudio(expiredAt:", r2.body(self, r2.code(self, MONITOR), "closeLevels", where=MONITOR.name),
+                        "不再有聲音時，由計時器在到上限後寫出")
+        self.assert_has("writeAudio(", r2.body(self, sleep, "releaseHeldAudio", where=SLEEP.name), "與平時走同一段寫檔")
 
 
 class StartGateStatic(RFStatic):
@@ -257,7 +281,7 @@ class StartGateStatic(RFStatic):
     def callback_blocks(self):
         code = r2.code(self, SESSION)
         callback = r2.body(self, code, "stream", must="ingest(", where=SESSION.name)
-        return [b for b in blocks_after(callback, r"\bq\.async\s*\{") if "ingest(" in b]
+        return [b for b in with_write_audio(blocks_after(callback, r"\bq\.async\s*\{"), sr.swift_functions(code)) if "ingest(" in b]
 
     def accept_code(self, name):
         """start() 裡最後一個 startCapture() 之後、寫「● 開始錄製」之前的程式，加上它呼叫的函式本體。"""

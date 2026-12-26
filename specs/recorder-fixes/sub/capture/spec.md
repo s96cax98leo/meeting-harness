@@ -66,6 +66,8 @@ struct AudioLagCorrector {
     mutating func wake(at d: Double)
     mutating func offset(_ s: AudioSource, end: Double, arrival: Double) -> Double         // 要加到時間戳的秒數
 }
+let audioHoldMaxSeconds: Double = 2.0
+struct AudioHold<Item> { wake(at:)、feed(…) -> [Ready]、release(_:)、expired(_:now:) }       // 還分不清的聲音先留著（C-4.1.21）
 func retimedAudioSample(_ sb: CMSampleBuffer, by seconds: Double) -> CMSampleBuffer?
 func sleepNotificationText(seconds: Double, resumed: Bool) -> (title: String, body: String)   // resumed：醒後有開新段
 struct SleepLedger {                              // 還沒寫進 sleepEvents 的睡眠；多次睡眠合併成一筆
@@ -97,8 +99,8 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | C-4.1.3 | 若 `.wake` 後的第一個 sample 同時符合定期換段或格式變更，系統應只開一段，原因 `.sleep`；下一個定期邊界應為新段起點 ＋ 60 秒。 | `swift:testRFSchedulerWakePriority` |
 | C-4.1.4 | 當換段前又收到第二個 `.wake` 時，應以較晚的 D 為準且只換一次段；暫停中、等待繼續或已停止時收到 `.wake`，應不產生動作、`wakePoint` 維持 nil。 | `swift:testRFSchedulerWakeMergeAndPause` |
 | C-4.1.5 | `SwitchReason.allCases` 應恰為 `[.first, .periodic, .formatChange, .writerFailure, .resume, .outputDeviceChange, .sleep]`，`.sleep` 的 rawValue 為 `sleep`。 | `ControlTests`、`R3SyncTests`（intent §5.2 第 5、6 項） |
-| C-4.1.6 | 醒後聲音時間戳落後時（睡前延遲 0.05 秒；醒後 arrival − end＝11.05 秒），`offset` 應回 11.0（±0.01）並持續套用；落後 0.8 秒時應回 0；沒有睡過時一律回 0。系統聲音與麥克風應各自計算。 | `swift:testRFAudioLagBehind` |
-| C-4.1.7 | 醒後聲音晚到但時間戳正確時（情況 a），`offset` 應回 0；已補正 11.0 秒之後，時間戳自己恢復（補正後超前 ≥ 0.5 秒）時，`offset` 應回到 0。 | `swift:testRFAudioLagRecovers` |
+| C-4.1.6 | 醒後聲音時間戳落後時（睡前延遲 0.05 秒；醒後 arrival − end＝11.05 秒），`offset` 應回 11.0（±0.01）並持續套用：原始時間戳比上一個早時，從第一個起就補；接著睡前往前走時，單看一個分不清是落後還是壅塞，應在落後穩定 0.3 秒後補，確認前回原本的值（這些聲音的寫檔見 C-4.1.21）。落後 0.8 秒時應回 0；沒有睡過時一律回 0。系統聲音與麥克風應各自計算。 | `swift:testRFAudioLagBehind`、`swift:testRFAudioLagForwardSteady` |
+| C-4.1.7 | 醒後聲音晚到但時間戳正確時（情況 a），`offset` 應回 0；壅塞而時間戳正確時，以平時 1.5 倍速以上送完的應回 0，更慢的不保證（§6）；已補正 11.0 秒之後，時間戳自己恢復（補正後超前 ≥ 0.5 秒）時，`offset` 應回到 0。 | `swift:testRFAudioLagRecovers`、`swift:testRFAudioLagShrinkingNotCorrected` |
 | C-4.1.8 | `retimedAudioSample(sb, by: 11)` 的 PTS 應晚 11 秒，frame 數、每個 sample 的 duration、格式與資料內容應相同。 | `swift:testRFRetimedAudioSample` |
 | C-4.1.9 | 錄製實例應在 sample 進 `ingest` 之前與 `closeLevels` 中都呼叫 `noticeSleep(`；`noticeSleep` 應同時使用 `mach_continuous_time` 與 `mach_absolute_time`。 | `static::SleepStatic.test_notice_sleep_called` |
 | C-4.1.10 | 當睡眠後開了新段、且段起點 ≥ D 時，不論換段原因（`.sleep`、`.writerFailure`、`.resume` 等），錄製實例應寫恰一筆 `sleepEvents` 並發恰一則通知。通知文字應為 `sleepNotificationText(seconds:resumed: true)`：標題「錄音中間少了一段」，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後已換新段繼續錄。」；不得含場次名、視窗標題、路徑。 | `swift:testRFSleepNotificationText`、`swift:testRFSleepLedger`；`static::SleepStatic.test_sleep_notification`（`startNewSegment` 對每一種原因都呼叫 `take(segmentStartedAt:`） |
@@ -112,6 +114,7 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | C-4.1.18 | 當 `noticeSleep` 發現睡眠時，不論在錄製中、暫停中或停止中，系統應立刻寫一行含「電腦睡眠約 N 秒」與發現時刻 D 的 log，而且寫在送 `.wake` 給排程器之前。暫停中與停止中只寫 log：不寫 `sleepEvents`、不通知。 | `static::SleepStatic.test_sleep_logged_on_detect` |
 | C-4.1.19 | 當醒後沒有開成任何新段就停止時，錄製實例應補恰一筆 `segmentStartedAt` 為 null 的 `sleepEvents`，並發恰一則通知：標題同 C-4.1.10，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後到停止前也沒有新的內容。」。捨棄這次錄製時不補、不通知。 | `swift:testRFSleepLedger`、`swift:testRFSleepNotificationText`；`static::SleepStatic.test_ledger_flushed_at_stop`（`drainWriters` 呼叫 `takeAtStop(`） |
 | C-4.1.20 | 當 `.wake` 之後的新段因 `.writerFailure` 或 `.resume` 開啟、且邊界 ≥ D 時，原因應維持原本的那一種，`wakePoint` 應清為 nil，不得再因同一次睡眠多換一段。 | `swift:testRFSchedulerWakeClearedByOtherSwitch` |
+| C-4.1.21 | 醒後還分不清是落後還是壅塞、而且補正後起點 ≥ D（會進新段）的聲音，應先留著不寫：確認落後就連同確認後的補正值依序寫出，確認時間戳正確或留滿 2 秒就照原本的時間戳寫出。新段第一個聲音與真正時刻相差應 < 0.3 秒（落後 3、11、16 秒，且等了同樣秒數才有聲音）。起點早於 D 的聲音應立刻寫。暫停、停止、又睡著之前，以及不再有聲音時，留著的都應寫出，不得丟掉。 | `swift:testRFAudioHold*`；`static::SleepStatic.test_held_audio_released` |
 
 ### 4.2 B2 開錄失敗不留殘段
 
