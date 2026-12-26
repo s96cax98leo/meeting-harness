@@ -23,7 +23,7 @@ private struct HUDContent: Equatable {
     var timerText = ""
     var system: Double? = nil
     var mic: Double? = nil
-    /// 本次錄製出現過告警類 warning：外框改 attention，維持到這次錄製結束（warnings 只累加；§4.40.7）
+    /// 有還沒解除的告警：外框改 attention，維持到都解除或這次錄製結束（§4.40.7；recorder-fixes app spec C3-5）
     var alertBorder = false
     /// 新告警的訊息（40 字截斷），顯示在展開區狀態列下方的告警膠囊
     var alertMessage: String? = nil
@@ -99,7 +99,9 @@ final class HUDController: NSObject {
         content.timerText = m.timerText
         content.system = st?.recentLevels?.system
         content.mic = st?.recentLevels?.mic
-        content.alertBorder = st?.warnings.contains { $0.kind.isAlert } ?? false
+        let warnings = st?.warnings ?? []
+        content.alertBorder = !activeAlerts(warnings).isEmpty
+        content.alertMessage = hudAlertText(current: content.alertMessage, warnings: warnings)
         edgeRight = hudPosition != "left"
         self.screen = screen
         let head = "MeetingRecorder："

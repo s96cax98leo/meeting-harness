@@ -511,12 +511,34 @@ func prepOutcome(pipelineState: Data?, runId: String) -> PrepOutcome {
     return failed.isEmpty ? .ok : .failed(failed)
 }
 
-/// spec §3.10 字面；內文以 label（場次代號）開頭，不含場次名或路徑。
-func prepNotification(outcome: PrepOutcome, exitCode: Int32, label: String) -> (title: String, body: String) {
+/// 前處理完成但要提醒的情況（recorder-fixes app spec A4-1–A4-3）；值由 _record_lib.py 的 prep-notice 寫進 prep.notice。
+enum PrepNotice: String {
+    case noMeetingAudio = "no_meeting_audio"
+    case noSpeech = "no_speech"
+}
+
+/// 讀不到、JSON 壞、`prep.runId` 不等於這次、沒有 `prep.notice`、值不認得 → nil。
+func prepNotice(pipelineState: Data?, runId: String) -> PrepNotice? {
+    guard let data = pipelineState,
+          let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let prep = root["prep"] as? [String: Any],
+          let prepRun = prep["runId"] as? String, prepRun == runId,
+          let raw = prep["notice"] as? String else { return nil }
+    return PrepNotice(rawValue: raw)
+}
+
+/// spec §3.10 字面；內文以 label（場次代號）開頭，不含場次名或路徑。notice 只在完成時有作用，失敗時不看。
+func prepNotification(outcome: PrepOutcome, exitCode: Int32, label: String,
+                      notice: PrepNotice? = nil) -> (title: String, body: String) {
     let failTitle = "前處理失敗"
     if exitCode != 0 { return (failTitle, "\(label)：結束碼 \(exitCode)，詳見 autoprep.log") }
     switch outcome {
-    case .ok: return ("前處理完成", label)
+    case .ok:
+        switch notice {
+        case .noMeetingAudio?: return ("前處理完成，但沒有會議聲音", "\(label)：沒有錄到會議聲音，可能找不到音源")
+        case .noSpeech?: return ("前處理完成", "\(label)：沒有偵測到人聲")
+        case nil: return ("前處理完成", label)
+        }
     case .failed(let stages): return (failTitle, "\(label)：\(stages.joined(separator: "、")) 失敗，詳見 autoprep.log")
     case .unknown: return (failTitle, "\(label)：無法確認結果，詳見 autoprep.log")
     }
@@ -547,12 +569,41 @@ func asrWorkerShouldStart(finishedSegments: Int, alreadyStarted: Bool, workerScr
 
 // MARK: - meeting-speed：異常中止（spec §3.10、§4.16；E2：只看狀態檔）
 
-/// 狀態檔 phase 為 stopping、記錄的 pid 為正整數且已不在、場次目錄存在、段落待收尾 → 回 status.session；其餘 nil。
+/// 狀態檔 phase 為 recording 或 stopping、記錄的 pid 為正整數且已不在、場次目錄存在、段落待收尾 → 回 status.session；
+/// 其餘 nil（recorder-fixes app spec B2-3；與 record.sh 的 abnormal_stop_session 同一套）。
 /// pidAlive、sessionExists、segmentsPending 由呼叫端判斷（kill(status.pid, 0)、目錄存在、§3.10「段落待收尾」）。
 func abnormalStopSession(status: RecordStatus?, pidAlive: Bool, sessionExists: Bool, segmentsPending: Bool) -> String? {
-    guard let st = status, st.phase == .stopping, st.pid > 0, !pidAlive,
+    guard let st = status, st.phase == .recording || st.phase == .stopping, st.pid > 0, !pidAlive,
           !st.session.isEmpty, sessionExists, segmentsPending else { return nil }
     return st.session
+}
+
+/// 執行中的異常中止觀察（recorder-fixes app spec B2-4、C3-14）：連續兩份 seq 不同的快照都判定同一 runId 才回 true，
+/// 避免讀狀態檔與查程序之間的空檔造成誤報；同一 runId 只回一次 true。
+struct AbnormalStopWatch {
+    private var candidate: (runId: String, seq: Int)?
+    private var notified = Set<String>()
+
+    /// runId＝這份快照判定異常中止的場次（nil＝沒有）。同一個 seq 重複觀察不多算。
+    mutating func observe(runId: String?, seq: Int) -> Bool {
+        guard let runId, !notified.contains(runId) else {
+            candidate = nil
+            return false
+        }
+        guard let seen = candidate, seen.runId == runId else {
+            candidate = (runId, seq)
+            return false
+        }
+        guard seen.seq != seq else { return false }
+        markNotified(runId)
+        return true
+    }
+
+    /// 已通知過（啟動檢查）：之後不再回 true。
+    mutating func markNotified(_ runId: String) {
+        notified.insert(runId)
+        candidate = nil
+    }
 }
 
 /// spec §4.16.2、§3.10 字面；不含場次名或路徑。
