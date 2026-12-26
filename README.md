@@ -67,12 +67,16 @@ flowchart TD
 
 ## 一次性安裝
 ```bash
-pip install mlx-whisper ocrmac      # Apple Silicon 本機、離線（首跑 large-v3 下載約 3GB）
-brew install pandoc
+brew install uv pandoc
+python3 bin/lib/_asr_env.py install   # 轉錄環境（mlx-whisper，約 1.1 GB；首次轉錄另外下載約 3GB 模型）
+pip install ocrmac                  # 投影片 OCR（Apple Vision）
 # find-skill 用 npx，免安裝：npx skills find <關鍵字>
 bash bin/init-vault.sh              # 從 seeds/ 建立本機 vault（wiki + 長期記憶）
 bash bin/meeting.sh doctor          # 檢查工具鏈
 ```
+
+**轉錄環境**：mlx-whisper 裝在專用環境 `~/.meeting-harness/asr-venv`，版本鎖定，不受全域 Python 套件影響。安裝與日後升級都用同一個指令 `python3 bin/lib/_asr_env.py install`，
+可以重跑；需要 uv（`brew install uv`）。裝完看 `meeting doctor` 的「mlx-whisper」那一行。還沒安裝時會改用系統的 `mlx_whisper` 並印警告。
 
 > 注意：`vault/`（Obsidian wiki 與長期記憶，含實際會議內容）**不進版控**（見 `.gitignore`）——屬個人/機密資料，由 `init-vault.sh` 從 `seeds/` 在本機生成。
 
@@ -114,7 +118,7 @@ meeting ingest "<資料夾>" --dry-run  # 先看看會怎麼分
 | `meeting render <場次>` | 由 `meeting.record.json` 重出 summary.md / actions.csv / .ics / transcript.vtt |
 | `meeting status <根>` | 每場的流水線狀態與產物 |
 | `meeting diarize <場次>` | 只對單一場次做講者分離 |
-| `meeting local <根> [型態]` | 全離線：前處理＋本機 LLM 總結＋發佈 |
+| `meeting local <根> [型態]` | 全離線：前處理＋本機 LLM 總結＋發佈；沒有偵測到人聲的場次不產生總結、也不發佈 |
 | `meeting summarize-local <場次>` | 只對單一場次用本機 LLM 總結 |
 | `meeting doctor` | 檢查工具鏈（含 ASR 模型與 Neural Engine 狀態） |
 | `meeting help` / `meeting version` | 完整說明／版本（git commit） |
@@ -222,8 +226,9 @@ menu bar 的「錄這個視窗」「存到」、偏好設定（登入時自動�
 - **畫布鎖定與 copy 串接**：新錄製器開錄時把會議視窗當下的像素尺寸記成畫布（`record.meta.json` 的 `canvasLock`），各段尺寸與編碼參數都相同時直接串接、不重新編碼（`finalize.json` 的 `videoPath` 是 `copy`）。
   代價：開錄後再把視窗放大，影片解析度**不會**跟著提高（等比縮進開錄時的畫布、留黑邊），要高解析度請先把視窗拉到想要的大小再開錄。沒有畫布的舊場次或任一段不符條件時，整場照舊重新編碼（`reencode`），會比較久。
 - **驗證在發佈之後**：影片進 `影片/` 後才做整支解碼檢查；沒過時改名為 `<同名>.verify-failed.mov`（不刪，正式 wav 不受影響）、段落保留、回 5，再跑一次 `meeting record finish "<場次>"` 即可（這次會改走重新編碼）。
-- **異常中止接手**：錄製器在收尾前就結束（例如 WindowServer 重啟）時，選單 app 下次啟動會發「上次錄製異常中止」的通知，按「收尾」才跑；終端機用不帶參數的 `meeting record finish`。
+- **異常中止接手**：錄製器在錄製中或停止中就消失（例如 WindowServer 重啟）時，選單 app 執行中或下次啟動時會發「上次錄製異常中止」的通知，按「收尾」才跑；終端機用不帶參數的 `meeting record finish`。接手收尾後不會自動跑前處理。
 - **通知不含場次名**：錄製完成、前處理完成／失敗、異常中止的通知只寫時間，不寫場次名稱。
+- **沒有人聲時的前處理通知**：沒有人聲、系統聲音整場也是空的，寫「沒有錄到會議聲音，可能找不到音源」；其他沒有人聲的情況寫「沒有偵測到人聲」。
 - **實測**（40 分鐘實錄）：停止→正式 wav 6 秒、→`transcript.speakers.md` 81 秒、→影片 54 秒（copy 串接）。
 
 > **會議視窗標記**：清單裡 ★ 的列是會議視窗（Teams、Zoom 等原生 app，或作用中分頁是會議網址的 Chrome 視窗）。
