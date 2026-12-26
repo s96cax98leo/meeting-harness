@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -80,6 +81,17 @@ def run(cmd, *, cwd=None, env=None, timeout=120, input=None):
     """執行指令並回傳 CompletedProcess（文字模式、UTF-8）。"""
     return subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def awf(*args, **kw):
+    """執行 awf 子指令（1.0 起工具都在 awf 執行檔裡，由 agent-workflow plugin 提供）。
+
+    AWF_BIN 有設就用它，否則找 PATH；找不到（例如 GitHub 的 CI）就略過該測試，不當成通過。
+    """
+    exe = os.environ.get("AWF_BIN", "").strip() or shutil.which("awf")
+    if not exe:
+        raise unittest.SkipTest("找不到 awf（agent-workflow plugin）：這支只在裝了 plugin 的機器上驗")
+    return run([exe, *args], **kw)
 
 
 def git(repo, *args, env=None) -> str:

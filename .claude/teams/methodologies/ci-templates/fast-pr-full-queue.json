@@ -1,0 +1,28 @@
+{
+  "id": "fast-pr-full-queue",
+  "title": "PR 跑快的、合併佇列跑全量（推薦）",
+  "description": "PR 只跑 fast（重要層）；進合併佇列時 fast 與 full 都跑。要在 GitHub 開啟 merge queue",
+  "ci": {
+    "tiers": [
+      {
+        "id": "fast",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr",
+          "merge_queue"
+        ],
+        "required": true,
+        "role": "important"
+      },
+      {
+        "id": "full",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "merge_queue"
+        ],
+        "required": true
+      }
+    ],
+    "template": "fast-pr-full-queue"
+  }
+}

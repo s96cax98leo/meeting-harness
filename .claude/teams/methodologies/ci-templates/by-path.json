@@ -1,0 +1,37 @@
+{
+  "id": "by-path",
+  "title": "依改動路徑分流",
+  "description": "core 每次 PR 都跑；extended 只在改到列出的路徑時跑；full 在合併佇列跑。paths 要改成專案的實際路徑",
+  "ci": {
+    "tiers": [
+      {
+        "id": "core",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr"
+        ],
+        "required": true,
+        "role": "important"
+      },
+      {
+        "id": "extended",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr"
+        ],
+        "paths": [
+          "src/extended/**"
+        ]
+      },
+      {
+        "id": "full",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "merge_queue"
+        ],
+        "required": true
+      }
+    ],
+    "template": "by-path"
+  }
+}

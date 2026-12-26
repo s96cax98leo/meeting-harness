@@ -1,17 +1,17 @@
 """spec §4.1.1、§4.5.2、§4.5.7：scaffold 升級後長期成立的部分（由 m-upgrade 轉綠；Red 時就應綠）。"""
 import unittest
 
-from tests.governance.support import (AUTO_MERGE_SPEC, PY, REQUIREMENTS_SPEC, TOOLS_DIR, load_guard_config, run,
-                                      strip_notes)
+from tests.governance.support import AUTO_MERGE_SPEC, REQUIREMENTS_SPEC, awf, load_guard_config, strip_notes
 
 
 class UpgradeTest(unittest.TestCase):
     def test_gate_selftest(self):
-        """§4.1.1：tools 有 merge_gate.py、publish.py、checklist.py；merge_gate.py --selftest 回 0 並印「全部通過」。"""
-        for name in ("merge_gate.py", "publish.py", "checklist.py"):
-            self.assertTrue((TOOLS_DIR / name).is_file(), f".claude/teams/tools/{name} 不存在")
-        r = run([PY, str(TOOLS_DIR / "merge_gate.py"), "--selftest"], timeout=300)
-        self.assertEqual(r.returncode, 0, f"merge_gate.py --selftest exit {r.returncode}：{r.stdout[-800:]}{r.stderr[-400:]}")
+        """§4.1.1（awf 1.x）：awf 有 merge-gate、publish、checklist；merge-gate --selftest 回 0 並印「全部通過」。"""
+        listed = awf("--help").stdout
+        for name in ("merge-gate", "publish", "checklist"):
+            self.assertRegex(listed, rf"(?m)^  {name}\s", f"awf 沒有子指令 {name}")
+        r = awf("merge-gate", "--selftest", timeout=300)
+        self.assertEqual(r.returncode, 0, f"awf merge-gate --selftest exit {r.returncode}：{r.stdout[-800:]}{r.stderr[-400:]}")
         self.assertIn("全部通過", r.stdout)
 
     def test_requirements_config(self):

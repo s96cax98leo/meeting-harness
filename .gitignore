@@ -56,3 +56,6 @@ tracks/
 *.mp4
 *.m4v
 *.mp3
+
+# awf 知識庫索引（可重建）
+_tpm/kb/

@@ -1,0 +1,36 @@
+{
+  "id": "rollup",
+  "title": "小需求合在一起跑",
+  "description": "每個小需求的 PR 進整合分支時只跑 important；整合分支開 PR 進主線、或推到整合分支時跑全部層",
+  "ci": {
+    "integration_branch": "integration",
+    "tiers": [
+      {
+        "id": "important",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr"
+        ],
+        "branches": [
+          "@integration"
+        ],
+        "required": true,
+        "role": "important"
+      },
+      {
+        "id": "full",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr",
+          "post_merge"
+        ],
+        "branches": [
+          "@base",
+          "@integration"
+        ],
+        "required": true
+      }
+    ],
+    "template": "rollup"
+  }
+}

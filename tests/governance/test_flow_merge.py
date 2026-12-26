@@ -1,12 +1,9 @@
 """spec §4.1.2、§4.1.6、§4.5.3、§4.5.4：methodology.json 與 workflows（由 flow-merge 轉綠）。"""
 import json
-import os
 import re
-import shutil
 import unittest
-from pathlib import Path
 
-from tests.governance.support import PY, REPO, TOOLS_DIR, read, run, tmpdir
+from tests.governance.support import REPO, awf, read, tmpdir
 
 WF = REPO / ".claude" / "workflows"
 METH_RE = re.compile(r"/\*@methodology\*/ (.*?) /\*@end\*/", re.S)
@@ -30,38 +27,25 @@ def merge_guidance(m: dict) -> str:
 
 
 class FlowMergeTest(unittest.TestCase):
-    def agents_dir(self) -> Path:
-        """模版角色定義檔在 agent-workflow plugin（不在本 repo）。
-
-        有 plugin（AWF_PLUGIN_DIR 或 CLAUDE_PLUGIN_ROOT 底下有 agents/）時用它，連定義檔存在與否一起檢查；
-        沒有時（例如 CI 容器）在暫存目錄為 workflows 提到的每個 tpm-*／dev-* 角色放一個空的定義檔，
-        其餘檢查（meta、schema、乾跑）照常執行。
-        """
-        for k in ("AWF_PLUGIN_DIR", "CLAUDE_PLUGIN_ROOT"):
-            v = os.environ.get(k, "").strip()
-            if v and (Path(v) / "agents").is_dir():
-                return Path(v) / "agents"
-        d = tmpdir(self, "mh-agents-")
-        roles = set()
-        for f in WF.glob("*.js"):
-            roles |= set(re.findall(r"\b((?:tpm|dev)-[a-z][a-z0-9-]*[a-z0-9])\b", f.read_text(encoding="utf-8")))
-        for role in roles:
-            (d / f"{role}.md").write_text(f"# {role}（測試用的空定義檔）\n", encoding="utf-8")
-        return d
-
     def test_build_check(self):
-        """§4.1.2：sdlc-merge.js、event-post-merge.js 存在；build.py --check 回 0。"""
+        """§4.1.2：sdlc-merge.js、event-post-merge.js 存在；awf build --check 回 0。"""
         for name in ("sdlc-merge.js", "event-post-merge.js"):
             self.assertTrue((WF / name).is_file(), f".claude/workflows/{name} 不存在")
-        r = run([PY, str(TOOLS_DIR / "build.py"), "--check"])
-        self.assertEqual(r.returncode, 0, f"build.py --check exit {r.returncode}：{r.stdout[-600:]}{r.stderr[-400:]}")
+        r = awf("build", "--check", cwd=REPO)
+        self.assertEqual(r.returncode, 0, f"awf build --check exit {r.returncode}：{r.stdout[-600:]}{r.stderr[-400:]}")
 
     def test_check_workflows(self):
-        """§4.1.2：node .claude/teams/tools/check_workflows.mjs 回 0。"""
-        node = shutil.which("node")
-        self.assertIsNotNone(node, "找不到 node（check_workflows.mjs 需要）")
-        r = run([node, str(TOOLS_DIR / "check_workflows.mjs"), "--agents-dir", str(self.agents_dir())], cwd=REPO, timeout=300)
-        self.assertEqual(r.returncode, 0, f"check_workflows.mjs exit {r.returncode}：{r.stdout[-800:]}{r.stderr[-400:]}")
+        """§4.1.2（awf 1.x）：awf render --all 產生全部 workflow，awf check-agents 通過。"""
+        out = tmpdir(self, "mh-wf-")
+        r = awf("render", "--all", "--out", str(out), cwd=REPO, timeout=300)
+        self.assertEqual(r.returncode, 0, f"awf render exit {r.returncode}：{r.stdout[-800:]}{r.stderr[-400:]}")
+        made = {f.name for f in out.rglob("*.js")}
+        for name in ("plan", "design", "design-revise", "build", "test", "deliver", "merge"):
+            self.assertIn(f"sdlc-{name}.js", made)
+        for f in out.rglob("*.js"):
+            self.assertGreater(f.stat().st_size, 0, f"{f.name} 是空的")
+        r = awf("check-agents", cwd=REPO)
+        self.assertEqual(r.returncode, 0, f"awf check-agents exit {r.returncode}：{r.stdout[-800:]}{r.stderr[-400:]}")
 
     def test_d8_kept(self):
         """§4.1.6：sdlc-build.js 給 implementer 的派工含「不要改 progress.md」，全檔不含「更新 progress.md 對應項」。"""

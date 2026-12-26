@@ -1,0 +1,14 @@
+{
+  "schema": "derived-ledger",
+  "data": {
+    "v": 1,
+    "op": "add",
+    "id": "dw-0123456789ab",
+    "text": "把威脅模型文件搬到 docs 目錄",
+    "origin": {
+      "run": "20261114-sdlc-refund",
+      "stage": "deliver",
+      "kind": "closed"
+    }
+  }
+}

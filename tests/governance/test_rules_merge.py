@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from tests.governance.support import GUARD_CONFIG_NAME, PY, REPO, TOOLS_DIR, read, run, section
+from tests.governance.support import GUARD_CONFIG_NAME, REPO, awf, read, section
 
 RULE_START = re.compile(r"^(\d+)\. ")
 
@@ -45,7 +45,7 @@ class RulesMergeTest(unittest.TestCase):
         """§4.1.5：通用規則照 spec §6 第 1 條的處置表合回。"""
         r1, r2, r3, r16, r24 = (general_rule(n) for n in (1, 2, 3, 16, 24))
         self.assertIn("本專案目前沒有上游 repo", r1, "規則 1")
-        for s in ("public", "當下同意", "publish.py", "publisher"):
+        for s in ("public", "當下同意", "awf publish", "publisher"):
             self.assertIn(s, r2, f"規則 2 缺「{s}」")
         self.assertIn("push、開 PR", r3, "規則 3")
         self.assertIn("四個閘門都要使用者核准", r16, "規則 16")
@@ -99,10 +99,10 @@ class RulesMergeTest(unittest.TestCase):
         self.assertTrue((REPO / ".claude/teams/agent-workflow.CLAUDE.md").is_file())
 
     def test_check_rules(self):
-        """§4.6.4：check_rules.py 回 0（帶三份規則文件檢查）；三份文件不含 `{{`。"""
+        """§4.6.4：awf check-rules 回 0（帶三份規則文件檢查）；三份文件不含 `{{`。"""
         files = (".claude/teams/rules.md", "CLAUDE.md", ".claude/teams/README.md")
-        r = run([PY, str(TOOLS_DIR / "check_rules.py"), *[str(REPO / f) for f in files]], cwd=REPO)
-        self.assertEqual(r.returncode, 0, f"check_rules.py exit {r.returncode}：{r.stdout[-600:]}")
+        r = awf("check-rules", *[str(REPO / f) for f in files], cwd=REPO)
+        self.assertEqual(r.returncode, 0, f"awf check-rules exit {r.returncode}：{r.stdout[-600:]}")
         for f in files:
             self.assertNotIn("{{", read(f), f"{f} 含未替換的 {{{{")
 

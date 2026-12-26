@@ -1,0 +1,11 @@
+{
+  "schema": "derived-ledger",
+  "semantic": true,
+  "expect": "add 缺 origin",
+  "data": {
+    "v": 1,
+    "op": "add",
+    "id": "dw-0123456789ab",
+    "text": "x"
+  }
+}

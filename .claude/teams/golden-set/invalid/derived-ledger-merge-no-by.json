@@ -1,0 +1,12 @@
+{
+  "schema": "derived-ledger",
+  "semantic": true,
+  "expect": "merge 缺 by",
+  "data": {
+    "v": 1,
+    "op": "merge",
+    "into": "dw-0123456789ab",
+    "from": "dw-ba9876543210",
+    "at": "2026-11-20T09:00:00Z"
+  }
+}

@@ -4,15 +4,15 @@
 
 ```
 _tpm/runs/<YYYYMMDD>-<事件>-<短名>/
-├── run.json          # 事件、目標 repo、各段狀態、閘門核准紀錄（save_run.py 維護）
+├── run.json          # 事件、目標 repo、各段狀態、閘門核准紀錄（`awf save-run` 維護）
 ├── <stage>.json      # 該段 workflow 的完整回傳（每個 agent 的信封）
 ├── research-*.md     # 調研筆記（tpm-researcher）
 ├── *.md              # 其他 agent 產出：審查報告、影響清單、紅綠燈清單、PR 說明草稿、執行紀錄
 ├── followups/        # 合併段對照不一致時產出的新需求（sdlc-merge）
 └── ...
 
-_tpm/runs/merge-audit.jsonl     # merge_gate.py 每次判定的稽核紀錄（綁 head SHA）
-_tpm/runs/publish-audit.jsonl   # publish.py 每次推送的稽核紀錄
+_tpm/runs/merge-audit.jsonl     # awf merge-gate 每次判定的稽核紀錄（綁 head SHA）
+_tpm/runs/publish-audit.jsonl   # awf publish 每次推送的稽核紀錄
 _tpm/runs/auto-merge.freeze.json  # 凍結旗標：存在且 frozen=true 時不跑自動合併
 ```
 
@@ -22,14 +22,14 @@ _tpm/runs/auto-merge.freeze.json  # 凍結旗標：存在且 frozen=true 時不�
 ## 常用指令
 
 ```bash
-python3 .claude/teams/tools/save_run.py init _tpm/runs/20260101-sdlc-sample --event sdlc --target <repo> --requirement <描述或路徑>
-python3 .claude/teams/tools/save_run.py stage _tpm/runs/20260101-sdlc-sample plan < plan-result.json   # 存回傳並驗證信封
-python3 .claude/teams/tools/save_run.py approve _tpm/runs/20260101-sdlc-sample plan --by "使用者" --at 2026-01-01T10:00:00+08:00
-python3 .claude/teams/tools/save_run.py status _tpm/runs/20260101-sdlc-sample
+awf save-run init _tpm/runs/20260101-sdlc-sample --event sdlc --target <repo> --requirement <描述或路徑>
+awf save-run stage _tpm/runs/20260101-sdlc-sample plan < plan-result.json   # 存回傳並驗證信封
+awf save-run approve _tpm/runs/20260101-sdlc-sample plan --by "使用者" --at 2026-01-01T10:00:00+08:00
+awf save-run status _tpm/runs/20260101-sdlc-sample
 ```
 
 ## 規則
-- Workflow 腳本不能寫檔，由主 session 呼叫 `save_run.py` 落檔。
+- Workflow 腳本不能寫檔，由主 session 呼叫 `awf save-run` 落檔。
 - tpm-* agent（writer 以外）只能寫這個目錄；dev-* 可以寫這裡與目標 repo。
 - 閘門核准一定要有 `approve` 紀錄，且在對話裡跟 使用者 確認過重點。
 - run 目錄可能含內部資訊；要不要提交進版控由專案決定（寫進 rules.md 的專案規則）。

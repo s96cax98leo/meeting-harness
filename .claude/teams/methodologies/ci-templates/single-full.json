@@ -1,0 +1,19 @@
+{
+  "id": "single-full",
+  "title": "單層全跑（現狀）",
+  "description": "一層 full，PR 時全部跑、必過。和沒分層時一樣",
+  "ci": {
+    "tiers": [
+      {
+        "id": "full",
+        "run": "echo \"請把這一行換成這一層的測試指令\" && exit 1",
+        "when": [
+          "pr"
+        ],
+        "required": true,
+        "role": "important"
+      }
+    ],
+    "template": "single-full"
+  }
+}

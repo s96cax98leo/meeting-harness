@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "derived-ledger.schema.json",
+  "title": "衍生工作帳本 <runs_dir>/derived-work.jsonl 的一行",
+  "description": "awf save-run close／abandon 把各段信封的 derived_work 併進帳本（只追加，照順序套用）。op=add 新增一筆（帶 origin）；op=state 改狀態（open、run_opened、declined、done）；op=merge 人確認兩筆是同一件；op=distinct 人否決候選。條件式必填（add 要 origin、state 到 run_opened 要 run、到 declined 要 reason、merge 要 by）schema 表達不了，由 schema.rs 的 derived_ledger_errors 檢查。",
+  "type": "object",
+  "required": [
+    "v",
+    "op"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "enum": [
+        1
+      ],
+      "description": "格式版本"
+    },
+    "op": {
+      "enum": [
+        "add",
+        "state",
+        "merge",
+        "distinct"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^dw-[0-9a-f]{12}$",
+      "description": "衍生工作識別：dw- 加正規化文字的 sha1 前 12 碼；不用 TASK- 編號"
+    },
+    "into": {
+      "type": "string",
+      "pattern": "^dw-[0-9a-f]{12}$",
+      "description": "衍生工作識別：dw- 加正規化文字的 sha1 前 12 碼；不用 TASK- 編號"
+    },
+    "from": {
+      "type": "string",
+      "pattern": "^dw-[0-9a-f]{12}$",
+      "description": "衍生工作識別：dw- 加正規化文字的 sha1 前 12 碼；不用 TASK- 編號"
+    },
+    "a": {
+      "type": "string",
+      "pattern": "^dw-[0-9a-f]{12}$",
+      "description": "衍生工作識別：dw- 加正規化文字的 sha1 前 12 碼；不用 TASK- 編號"
+    },
+    "b": {
+      "type": "string",
+      "pattern": "^dw-[0-9a-f]{12}$",
+      "description": "衍生工作識別：dw- 加正規化文字的 sha1 前 12 碼；不用 TASK- 編號"
+    },
+    "text": {
+      "type": "string",
+      "description": "衍生工作原文（只當資料）"
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "run",
+        "stage",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "closed",
+            "abandoned"
+          ]
+        }
+      }
+    },
+    "to": {
+      "enum": [
+        "open",
+        "run_opened",
+        "declined",
+        "done"
+      ]
+    },
+    "run": {
+      "type": "string",
+      "description": "to=run_opened 時連到的 run 目錄名"
+    },
+    "reason": {
+      "type": "string",
+      "description": "to=declined 時的理由"
+    },
+    "by": {
+      "type": "string",
+      "description": "誰做的（人；不能是 policy、autopilot）"
+    },
+    "at": {
+      "type": "string",
+      "description": "ISO 時間"
+    }
+  }
+}
