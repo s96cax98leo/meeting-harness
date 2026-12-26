@@ -21,6 +21,18 @@ bash "$MH/bin/transcribe.sh" "<音檔或影片>" "<輸出.md>" zh
 | 無 mlx 環境 | `openai-whisper medium` |
 
 單次換模型：`export MH_ASR_MODEL="<hf repo>"`。
+
+### 轉錄環境
+mlx-whisper 裝在專用環境 `~/.meeting-harness/asr-venv`（版本鎖定），全域 Python 套件怎麼變都不影響轉錄。第一次安裝與日後升級是同一個指令：
+```bash
+python3 "$MH/bin/lib/_asr_env.py" install   # 需要 uv（brew install uv），約 1.1 GB
+bash "$MH/bin/meeting.sh" doctor            # 看「mlx-whisper」那一行
+```
+- 還沒安裝時照樣能轉錄：改用 PATH 上的 `mlx_whisper`，排除使用者 site-packages，並印一行警告。
+- PATH 上第一個 `mlx_whisper` 若是自己寫的包裝程式（開頭沒有寫死 Python 路徑），優先用它。
+- `MH_ASR_VENV` 可換環境路徑；錄製器 app 不一定看得到目前 shell 設的值。
+
+### 退回鏈與其他行為
 **退回鏈的成功判準**：引擎回 0 **而且**有非空的段落 `.json` 才算成功；引擎內部丟例外但 CLI 仍回 0、只留 `.txt` 的情況算失敗，
 清掉這次輸出、改跑下一個引擎（Breeze → large-v3 → openai-whisper），全部失敗回 3。不再有「回 0 卻拿殘稿」的靜默結果。
 每次嘗試的完整輸出寫到暫存工作目錄的 `asr.log`；失敗時 stderr 印該引擎輸出的最後 30 行。
@@ -52,6 +64,14 @@ bash "$MH/bin/transcribe.sh" "<音檔或影片>" "<輸出.md>" zh
 - `*.QUALITY_WARNING`：偵測到重複迴圈時產生（同一行連續重複 ≥10 次，或行內 4 字片語重複 ≥8 次）。
   這種段落是雜訊造成的，**標「（聽不清）」不要採信，但不要刪**。
 - 同一場多個檔案會自動依檔名串接（`_combine_audio.py`），時間戳連續。
+
+## 沒有人聲的錄音
+- 引擎執行成功、但所有段落都沒有文字時，`transcribe.sh` 回 0：raw 檔頭註明「沒有偵測到人聲」，引擎輸出原樣保留，段落檔照常產出。
+  所有引擎都失敗仍回 3，兩者不要混為一談。
+- 是不是真的沒有人聲，以講者分離的結果為準：逐字稿沒有文字、分離卻有人聲時，`meeting.sh prep` 把 `transcribe` 記為 `failed`（可能漏轉）。
+  要重轉：先把該場的 `transcript.raw.md` 移走再跑 prep，否則會 SKIP。
+- 反過來，分離沒有人聲、逐字稿卻有文字，多半是模型在靜音段自己編的，**聽過錄音再採信**。
+- 判定結果寫在 `.pipeline-state.json` 的 `prep.notice`，意義見 **meeting-summary** skill。
 
 ## 精修（選用）
 以 raw 為主體，用現場 `錄音/轉文字.txt` 與 `$MH/vault/術語表.md` 校對專名、補標點分段 → 寫 `transcript.md`（覆蓋轉錄時自動另存的正體版；raw 不動）。
