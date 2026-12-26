@@ -10,6 +10,12 @@ let sleepMinSeconds: Double = 0.5
 let audioLagThresholdSeconds: Double = 1.0
 /// 補正後超前這麼多，代表時間戳自己恢復了。
 private let audioAheadResetSeconds: Double = 0.5
+/// 時間戳接著往前走時，落後要維持這麼久才算時間戳落後；排隊的 sample 會在這之前送完或一路變小。
+private let audioLagSteadySeconds: Double = 0.3
+/// 判斷落後有沒有變小時容許的送達抖動。
+private let audioLagSteadyTolerance: Double = 0.1
+/// 相鄰結束時間戳相差在這以內才拿來當一個 sample 的長度；更大的是空檔。
+private let audioMaxSampleSeconds: Double = 0.2
 
 /// 比對睡眠時停的時鐘（host）與照走的時鐘（continuous）。
 struct SleepClock {
@@ -25,16 +31,45 @@ struct SleepClock {
 }
 
 /// 醒後聲音時間戳落後時要補的秒數；系統聲音與麥克風各自計算。
+///
+/// 落後可能是時間戳落後，也可能是睡前排隊（或壅塞）的 sample 晚送達、時間戳其實正確，要先分清楚：
+/// - 原始時間戳比上一個 sample 早：排隊的 sample 只會往前走，所以是醒後的新聲音，立刻補正。
+/// - 時間戳接著往前走：落後穩定了 audioLagSteadySeconds 才補正；排隊的會一口氣送達，落後一路變小。
+/// 分不清時不補：早於 D 的聲音只會進舊段；誤補則會進新段，讓整段錯位。
 struct AudioLagCorrector {
     private struct Track {
         var usualLag: Double?       // 平時的送達延遲（觀測到的最小值，避免把一時的壅塞當成平時）
         var applied: Double = 0     // 目前補正的秒數
         var wokeAt: Double?         // 醒來的時刻 D；還沒確認醒後的時間戳正不正常時非 nil
+        var steady: (lag: Double, since: Double)?   // 檢查中：落後從哪個送達時刻起沒有再變小
+        var lastEnd: Double?        // 上一個 sample 原本的結束時間戳
+        var lastCorrectedEnd: Double?
+        var length: Double = 0      // 一個 sample 的長度（由相鄰的結束時間戳推得）
+
+        /// 照目前的落後重算補正值；補正後的起點不早於上一個 sample 補正後的結尾。
+        mutating func correct(end: Double, lag: Double) {
+            let wanted = lag - (usualLag ?? 0)
+            applied = max(wanted, lastCorrectedEnd.map { $0 - (end - length) } ?? wanted)
+            wokeAt = nil
+            steady = nil
+        }
+
+        /// 落後不再變小（容許 audioLagSteadyTolerance）已滿 audioLagSteadySeconds。
+        mutating func isSteady(lag: Double, arrival: Double) -> Bool {
+            guard let s = steady, lag >= s.lag - audioLagSteadyTolerance else {
+                steady = (lag, arrival)
+                return false
+            }
+            return arrival - s.since >= audioLagSteadySeconds
+        }
     }
     private var tracks: [AudioSource: Track] = [.system: Track(), .mic: Track()]
 
     mutating func wake(at d: Double) {
-        for s in tracks.keys { tracks[s]?.wokeAt = d }
+        for s in tracks.keys {
+            tracks[s]?.wokeAt = d
+            tracks[s]?.steady = nil
+        }
     }
 
     /// end＝sample 原本的結束時間戳，arrival＝送達時刻；回要加到時間戳的秒數。
@@ -42,17 +77,26 @@ struct AudioLagCorrector {
         var k = tracks[s] ?? Track()
         defer { tracks[s] = k }
         let lag = arrival - end
-        if k.applied > 0, k.applied - lag >= audioAheadResetSeconds - 1e-9 { k.applied = 0 }
+        let wentBack = k.lastEnd.map { end < $0 } ?? false
+        if let last = k.lastEnd, end > last, end - last <= audioMaxSampleSeconds { k.length = end - last }
+
+        if k.applied > 0, k.applied - lag >= audioAheadResetSeconds - 1e-9 {
+            // 時間戳恢復就取消補正；仍然落後代表當初補多了（第一個聲音晚送達），改照現在的落後
+            k.applied = lag > audioLagThresholdSeconds ? lag - (k.usualLag ?? 0) : 0
+        }
         if let d = k.wokeAt {
             if lag - k.applied > audioLagThresholdSeconds {
-                k.applied = lag - (k.usualLag ?? 0)
-            } else if end + k.applied > d {
-                // 睡前已排隊的 sample 時間戳早於 D，不能拿來判定醒後正常；晚於 D 才結束檢查。
-                k.wokeAt = nil
+                if wentBack || k.isSteady(lag: lag, arrival: arrival) { k.correct(end: end, lag: lag) }
+            } else {
+                k.steady = nil
+                // 補正值最多多補 audioAheadResetSeconds，睡前排隊的 sample 補正後可能略晚於 D；超過這個量才算醒後的聲音
+                if end + k.applied > d + audioAheadResetSeconds { k.wokeAt = nil }
             }
         } else if k.applied == 0 {
             k.usualLag = max(0, min(k.usualLag ?? lag, lag))
         }
+        k.lastEnd = end
+        k.lastCorrectedEnd = end + k.applied
         return k.applied
     }
 }
