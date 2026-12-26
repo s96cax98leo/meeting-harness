@@ -203,7 +203,7 @@ enum PreflightRunner {
             case .check(.warnTargetSilent):
                 r[.system_audio_rms] = PreflightResult(
                     item: .system_audio_rms, ok: false,
-                    message: "會議 app 目前沒有聲音（會議視窗峰值 \(peakText(target))）；系統聲音擷取權限正常（測試音 \(peakText(display ?? -.infinity))）。開錄後若持續 15 秒沒有聲音會告警",
+                    message: "會議 app 目前沒有聲音（會議視窗峰值 \(peakText(target))）；系統聲音擷取權限正常（測試音 \(peakText(display ?? -.infinity))）。開錄後若持續 180 秒沒有聲音會告警",
                     warnOnly: true)
             case .check(.fail):
                 r.set(.system_audio_rms, false, "3 秒內系統聲音的峰值都低於 -60 dBFS（會議視窗 \(peakText(target))、測試音 \(peakText(display ?? -.infinity))）：系統聲音擷取權限沒有生效。請到 系統設定 › 隱私權與安全性 › 螢幕與系統錄音 重新授權螢幕錄製給 MeetingRecorder；若剛授權，請完全結束 MeetingRecorder 再重開")
@@ -213,10 +213,10 @@ enum PreflightRunner {
             } else if m.mic > -60 {
                 r.set(.mic_rms, true, "麥克風峰值 \(peakText(m.mic))")
             } else {
-                // t7（§6 第 102 條）：開會時按下開錄的那 3 秒不一定有人說話——只提醒、照常開錄，錄製中 15 秒靜音告警兜底
+                // t7（§6 第 102 條）：開會時按下開錄的那 3 秒不一定有人說話——只提醒、照常開錄，錄製中由無聲告警兜底（秒數＝silenceAlertSeconds）
                 r[.mic_rms] = PreflightResult(
                     item: .mic_rms, ok: false,
-                    message: "麥克風目前很安靜（3 秒內峰值 \(peakText(m.mic))，低於 -60 dBFS）：照常開錄；開錄後若持續 15 秒沒有聲音會告警。確認麥克風沒被拔掉或靜音",
+                    message: "麥克風目前很安靜（3 秒內峰值 \(peakText(m.mic))，低於 -60 dBFS）：照常開錄；開錄後若持續 180 秒沒有聲音會告警。確認麥克風沒被拔掉或靜音",
                     warnOnly: true)
             }
             if window == nil {
@@ -319,8 +319,40 @@ final class ProbeMeter: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private static let silentResult = Result(system: -.infinity, mic: -.infinity, screenFrames: 0, nonSuspendedFrames: 0)
 
-    /// 開一條 3 秒的 probe stream（與正式錄製同一組音訊設定）；during 在 startCapture 成功後呼叫。
+    /// 開 probe stream 量 3 秒；開不起來時依 probeRetryDelay 等待，每次都重建 meter 與 stream 再試
+    /// （recorder-fixes capture spec C-4.4.2）。使用者拒絕螢幕錄製權限時不重試：再試也不會變。
     private static func capture(filter: SCContentFilter, log: Logger, during: (() -> Void)?) async -> Result {
+        var failures = 0
+        while true {
+            do {
+                return try await captureOnce(filter: filter, during: during)
+            } catch {
+                failures += 1
+                logProbeError(error, attempt: failures, log: log)
+                guard !isUserDeclined(error), let delay = probeRetryDelay(afterFailure: failures) else {
+                    return Result(system: -.infinity, mic: -.infinity, screenFrames: 0, nonSuspendedFrames: 0, opened: false)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+    }
+
+    private static func isUserDeclined(_ error: Error) -> Bool {
+        let e = error as NSError
+        return e.domain == SCStreamErrorDomain && e.code == SCStreamError.Code.userDeclined.rawValue
+    }
+
+    /// 每次失敗一行：第幾次、domain、code 與當下的輸入／輸出裝置（C-4.4.3）。
+    private static func logProbeError(_ error: Error, attempt: Int, log: Logger) {
+        let e = error as NSError
+        let d = currentDevices()
+        let input = d.input.map { "\($0.name)／\($0.transport)" } ?? "（無）"
+        let output = d.output.map { "\($0.name)／\($0.transport)" } ?? "（無）"
+        log.line("⚠ preflight probe stream 第 \(attempt) 次開不起來：\(e.localizedDescription)（domain \(e.domain)、code \(e.code)；輸入：\(input)；輸出：\(output)）")
+    }
+
+    /// 開一條 3 秒的 probe stream（與正式錄製同一組音訊設定）；during 在 startCapture 成功後呼叫。開不起來就 throw。
+    private static func captureOnce(filter: SCContentFilter, during: (() -> Void)?) async throws -> Result {
         let meter = ProbeMeter()
         let cfg = SCStreamConfiguration()
         cfg.width = 640
@@ -334,14 +366,14 @@ final class ProbeMeter: NSObject, SCStreamOutput, SCStreamDelegate {
         cfg.excludesCurrentProcessAudio = true
         let stream = SCStream(filter: filter, configuration: cfg, delegate: meter)
         let q = DispatchQueue(label: "mh.preflight.probe")
+        try stream.addStreamOutput(meter, type: .screen, sampleHandlerQueue: q)
+        try stream.addStreamOutput(meter, type: .audio, sampleHandlerQueue: q)
+        try stream.addStreamOutput(meter, type: .microphone, sampleHandlerQueue: q)
         do {
-            try stream.addStreamOutput(meter, type: .screen, sampleHandlerQueue: q)
-            try stream.addStreamOutput(meter, type: .audio, sampleHandlerQueue: q)
-            try stream.addStreamOutput(meter, type: .microphone, sampleHandlerQueue: q)
             try await stream.startCapture()
         } catch {
-            log.line("⚠ preflight probe stream 開不起來：\(error.localizedDescription)")
-            return Result(system: -.infinity, mic: -.infinity, screenFrames: 0, nonSuspendedFrames: 0, opened: false)
+            try? await stream.stopCapture()    // 與正式開錄相同：先收掉開到一半的 stream，再由 capture 決定要不要重試
+            throw error
         }
         during?()
         try? await Task.sleep(nanoseconds: 3_200_000_000)

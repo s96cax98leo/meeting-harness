@@ -57,9 +57,12 @@ struct WindowListing {
     let displays: [CGRect]
     let automation: AutomationStatus
     let chrome: [ChromeWindowInfo]
+    /// 正在播放聲音的 app（recorder-fixes C-4.6.5）；查詢失敗或逾時為空集合，順序就和沒有這個條件時相同
+    let audible: Set<String>
 
     var rows: [WindowListRow] {
-        buildWindowRows(candidates: candidates, displays: displays, chrome: chrome, automation: automation)
+        buildWindowRows(candidates: candidates, displays: displays, chrome: chrome, automation: automation,
+                        audible: audible)
     }
     var diagnosed: [DiagnosedWindow] {
         diagnoseWindows(candidates: candidates, displays: displays, chrome: chrome, automation: automation)
@@ -77,7 +80,8 @@ struct WindowListing {
             }
         }
         return WindowListing(content: content, candidates: windowCandidates(content),
-                             displays: displayRects(content), automation: automation, chrome: chrome)
+                             displays: displayRects(content), automation: automation, chrome: chrome,
+                             audible: await currentAudibleApps())
     }
 }
 
