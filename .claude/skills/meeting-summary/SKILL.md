@@ -45,6 +45,19 @@ bash "$MH/bin/meeting.sh" <型態> "<會議根目錄>"
 `diarization.json`、`transcript.speakers.md`（帶講者名）、`照片/.ocr/*.txt`。
 語者向量不落場次資料夾（只在分離時的暫存檔，比對完即刪）；舊場次留下的 `錄音/embeddings.json` 可手動清掉（見 meeting-speakers）。
 
+### 沒有人聲的場次（寫紀錄前先看）
+前處理全部成功、但錄音裡沒有人聲時，該場 `.pipeline-state.json` 的 `prep.notice` 會有值，結尾摘要也會逐場說明：
+
+| `prep.notice` | 意義 |
+|---|---|
+| `no_meeting_audio` | 沒有人聲，而且系統聲音整場是空的：沒有錄到會議聲音，可能找不到音源 |
+| `no_speech` | 沒有人聲，其他情況（例如沒有人說話，或匯入的音檔沒有音量紀錄） |
+| 沒有這個鍵 | 一般場次，或有步驟失敗（看 `stages`） |
+
+- 有 `notice` 的場次**不得編造**會議內容：不寫 `meeting.record.json`、不產生總結、不發佈，直接告訴使用者這一場沒有人聲與可能的原因。
+- 逐字稿可能仍有零星文字，多半是雜訊誤認；使用者聽過錄音、確認有人說話，才照一般流程整理。
+- `meeting.sh local` 會自動跳過這些場次。確認有內容時手動執行 `bash "$MH/bin/meeting.sh" summarize-local "<場次目錄>"`（不看 `notice`，也不發佈）。
+
 ## 2. 寫會議紀錄（這步是你要做的事）
 
 讀 `錄音/transcript.speakers.md`（有講者標籤的版本）＋ `照片/.ocr/*.txt`，

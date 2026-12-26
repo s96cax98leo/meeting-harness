@@ -86,6 +86,7 @@ meeting — 會議錄音/錄影 → 逐字稿 → 會議紀錄（本機、離線
 
 常用環境變數
   MH_ASR_MODEL          覆寫轉錄模型（預設 zh 用 Breeze-ASR-25，見 config.json）
+  MH_ASR_VENV           轉錄環境路徑（預設 ~/.meeting-harness/asr-venv；安裝： python3 bin/lib/_asr_env.py install）
   MH_TRANSCRIBE_HINT    當場領域術語提示，降低專名誤植
   MH_LLM=local          總結改走本機 LLM（逐字稿不出電腦）
   MH_MIN_SPEAKER_SEC    把總時長低於 N 秒的講者併入最近的主要講者（預設依型態）
@@ -123,9 +124,21 @@ need_dir() { # <路徑> <這個指令要什麼>
   (cd "$d" && pwd)
 }
 
+# 講者分離模型是否已完整在本機快取：refs/main 指到的 snapshot 有 config.yaml，而且裡面的連結都沒有斷
+# （recorder-fixes sub/pipeline design §3）。完整時 pyannote 離線也能載入，不必查線上授權。
+diarize_model_cached() {
+  local d="$HOME/.cache/huggingface/hub/models--pyannote--speaker-diarization-community-1" rev snap
+  rev="$(cat "$d/refs/main" 2>/dev/null)"
+  [[ -n "$rev" ]] || return 1
+  snap="$d/snapshots/$rev"
+  [[ -f "$snap/config.yaml" ]] || return 1
+  [[ -z "$(find -L "$snap" -type l 2>/dev/null)" ]]   # -L 之後還是連結的，就是斷掉的
+}
+
 doctor() {
   echo "== meeting-harness doctor =="
-  python3 -c "import mlx_whisper" 2>/dev/null && echo "✓ mlx-whisper" || echo "✗ mlx-whisper（pip install mlx-whisper）"
+  # 答案是「app 能不能轉錄」，不是目前 shell 的 python3 能不能匯入
+  python3 "$BIN/lib/_asr_env.py" doctor || echo "✗ mlx-whisper（檢查程式 _asr_env.py 執行失敗）"
   python3 -c "from ocrmac import ocrmac" 2>/dev/null && echo "✓ ocrmac (Apple Vision)" || echo "✗ ocrmac（pip install ocrmac）"
   command -v pandoc >/dev/null && echo "✓ pandoc" || echo "✗ pandoc（brew install pandoc）"
   command -v sips >/dev/null && echo "✓ sips" || echo "✗ sips"
@@ -158,15 +171,19 @@ PYTOK
 )"
     if [[ -z "$tok" ]]; then
       echo "  ⚠ 找不到 HuggingFace token → hf auth login（或把 read token 放 ~/.meeting-harness/hf-token）"
+    elif diarize_model_cached; then
+      echo "  ✓ 模型已在本機（pyannote/speaker-diarization-community-1）"
     else
-      local code; code="$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" \
+      local code; code="$(curl -s --max-time 20 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" \
         "https://huggingface.co/api/models/pyannote/speaker-diarization-community-1/auth-check")"
-      if [[ "$code" == "200" ]]; then
-        echo "  ✓ 模型授權 OK（pyannote/speaker-diarization-community-1）"
-      else
-        echo "  ⚠ 模型尚未授權（HTTP ${code}）→ 開 https://huggingface.co/pyannote/speaker-diarization-community-1"
-        echo "     按 Agree and access repository（免費、按一下就通過）"
-      fi
+      case "$code" in
+        200) echo "  ✓ 模型授權 OK（pyannote/speaker-diarization-community-1；第一次分離時下載）" ;;
+        401) echo "  ⚠ token 可能無效或已過期（HTTP 401）→ hf auth login（或更新 ~/.meeting-harness/hf-token）" ;;
+        403) echo "  ⚠ 模型條款尚未接受（HTTP 403）→ 開 https://huggingface.co/pyannote/speaker-diarization-community-1"
+             echo "     按 Agree and access repository（免費、按一下就通過）" ;;
+        000|"") echo "  ⚠ 無法連線到 HuggingFace（HTTP 000），查不到授權狀態；模型還沒完整下載，連上網路後再跑一次 doctor" ;;
+        *)   echo "  ⚠ 查不到模型授權狀態（HTTP ${code}）；模型還沒完整下載，稍後再跑一次 doctor" ;;
+      esac
     fi
   else
     echo "◦ 講者分離未裝（需要時： brew install uv && bash bin/setup-diarize.sh）"
@@ -316,8 +333,35 @@ transcribe_session() { # <場次dir> <音源> <MH_EMIT_SEGMENTS>
   MH_EMIT_SEGMENTS=$seg bash "$BIN/transcribe.sh" "$audio" "$sess/錄音/transcript.raw.md" "${MH_LANG:-zh}"
 }
 
+# ── 沒有人聲（recorder-fixes sub/pipeline spec §2.2） ──
+transcript_blank() { # <場次dir>：段落檔合法而且所有文字都是空白
+  python3 "$BIN/lib/_record_lib.py" transcript-empty "$1"
+}
+diarization_blank() { # <場次dir>：分離結果沒有任何講者段
+  python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import _record_lib as rl
+sys.exit(0 if rl.diarization_empty(sys.argv[2]) else 1)' "$BIN/lib" "$1"
+}
+prep_notice() { # <場次dir>：印 .pipeline-state.json 的 prep.notice；沒有就不印
+  python3 -c 'import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        print(json.load(f)["prep"]["notice"])
+except (OSError, ValueError, KeyError, TypeError):
+    pass' "$1/.pipeline-state.json"
+}
+
+# 前處理期間不讓電腦閒置睡眠（design §5.3；擋不住闔蓋）。-w：meeting.sh 結束時 caffeinate 跟著結束，不會殘留。
+# 輸出入都要導開，否則呼叫端會等它關閉管線。
+keep_awake() {
+  command -v caffeinate >/dev/null 2>&1 || return 0
+  caffeinate -i -w "$$" </dev/null >/dev/null 2>&1 &
+}
+
 prep() {
   local root; root="$(need_dir "${1:-}" "會議根目錄")" || exit $?
+  keep_awake
   echo "== 會議根目錄：$root =="
   local n=0
   while IFS= read -r sess <&3; do
@@ -343,11 +387,19 @@ prep() {
     fi
     echo "  ▶ 轉錄：$audio"
     # 若本場要做講者分離，轉錄時就一併輸出段落時間戳（避免之後重轉一次）
-    if transcribe_session "$sess" "$audio" "$seg" \
-       && [[ "$(grep -cve '^[[:space:]]*$' -e '^#' -e '^>' "$sess/錄音/transcript.raw.md" 2>/dev/null || echo 0)" -gt 0 ]]; then
-      state_set "$sess" transcribe done
+    local blank=0
+    if transcribe_session "$sess" "$audio" "$seg"; then
+      if grep -qve '^[[:space:]]*$' -e '^#' -e '^>' "$sess/錄音/transcript.raw.md" 2>/dev/null; then
+        state_set "$sess" transcribe done
+      elif transcript_blank "$sess"; then
+        # 引擎成功但沒有文字：要做分離時等分離結果出來才知道是沒有人聲還是漏轉（design §4.1）
+        blank=1
+        if [[ -z "$dpid" ]]; then state_set "$sess" transcribe done; fi
+      else
+        state_set "$sess" transcribe failed; echo "  ✗ 轉錄失敗（逐字稿為空）"
+      fi
     else
-      state_set "$sess" transcribe failed; echo "  ✗ 轉錄失敗（逐字稿為空或指令失敗）"; fi
+      state_set "$sess" transcribe failed; echo "  ✗ 轉錄失敗（指令失敗）"; fi
     if [[ -d "$sess/照片" ]]; then
       echo "  ▶ 投影片 OCR：$sess/照片"
       if bash "$BIN/ocr-slides.sh" "$sess/照片"; then
@@ -357,8 +409,22 @@ prep() {
     if [[ -n "$dpid" ]]; then
       local drc=0; wait "$dpid" || drc=$?
       echo "  ▶ 講者分離結果："; cat "$dlog"; rm -f "$dlog"
+      if [[ "$blank" -eq 1 ]]; then
+        if [[ "$drc" -eq 0 ]] && diarization_blank "$sess"; then
+          state_set "$sess" transcribe done
+        else
+          state_set "$sess" transcribe failed
+          if [[ "$drc" -eq 0 ]]; then
+            echo "  ✗ 轉錄失敗（逐字稿沒有文字，但講者分離有偵測到人聲，可能漏轉）"
+          else
+            echo "  ✗ 轉錄失敗（逐字稿沒有文字，分離也失敗，無法確認是不是沒有人聲）"
+          fi
+        fi
+      fi
       run_diarize "$sess" "$drc"
     fi
+    # 所有 stage 都寫完才判斷有沒有人聲；結果寫進 prep.notice，結尾摘要、local 與錄製器會讀
+    python3 "$BIN/lib/_record_lib.py" prep-notice "$sess" "$PREP_RUN_ID" >/dev/null || true
     PREP_RUN_ID=""
   done 3< <(list_sessions "$root")
   if [[ "$n" -eq 0 ]]; then
@@ -399,6 +465,13 @@ for sess in (ln.rstrip("\n") for ln in sys.stdin):
   else
     echo "✅ 本機前處理完成（$n 場）：transcript.raw.md + 照片/.ocr/*.txt 已就緒。"
   fi
+  while IFS= read -r sess <&3; do
+    [[ -z "$sess" ]] && continue
+    case "$(prep_notice "$sess")" in
+      no_meeting_audio) echo "    $(basename "$sess")：沒有錄到會議聲音，可能找不到音源" ;;
+      no_speech)        echo "    $(basename "$sess")：沒有偵測到人聲" ;;
+    esac
+  done 3< <(list_sessions "$root")
   echo
   echo "接著在 Claude Code 執行 AI 步驟（逐字稿精修→總結→驗證→發佈 wiki+docx）："
   echo
@@ -447,6 +520,8 @@ local_pipeline() {
   echo; echo "── 本機總結（ollama）──"
   while IFS= read -r sess <&3; do
     [[ -z "$sess" ]] && continue
+    # 沒有人聲的場次不總結、不發佈，避免模型憑空寫紀錄（spec P3.13）
+    if [[ -n "$(prep_notice "$sess")" ]]; then echo "  ⏭  $(basename "$sess")：沒有偵測到人聲，不產生總結"; continue; fi
     if [[ -s "$sess/summary.md" ]]; then echo "  ⏭  已有 summary：$(basename "$sess")"; continue; fi
     bash "$BIN/summarize-local.sh" "$sess" ${agenda_arg[@]+"${agenda_arg[@]}"} \
       && { state_set "$sess" summarize "done(local)"; python3 "$BIN/publish.py" "$sess" "$HARNESS" "${MH_EVENT:-會議}" >/dev/null 2>&1 && state_set "$sess" publish done; echo "  ✓ $(basename "$sess")"; } \
