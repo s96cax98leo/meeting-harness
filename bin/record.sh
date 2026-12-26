@@ -1129,7 +1129,9 @@ if phase in LABEL:
             extra.append(f"標記 {n} 個")
         if extra:
             print("  " + "、".join(extra))
-        alerts = [w for w in st.get("warnings") or [] if w.get("kind") not in ("device_change", "audio_format_change")]
+        # 只計未解除的告警（clearedAt 不存在或為 null；同 Core activeAlerts）
+        alerts = [w for w in st.get("warnings") or []
+                  if w.get("kind") not in ("device_change", "audio_format_change") and w.get("clearedAt") is None]
         if alerts:
             print(f"  ⚠ 告警 {len(alerts)} 次；最新：{alerts[-1].get('message', '')}")
         if st.get("background") is True and phase == "finalizing":  # 共用狀態檔就是活著的背景收尾（§4.52.4）
@@ -1197,8 +1199,8 @@ PY
 }
 
 # 異常中止的場次（meeting-speed spec §3.10 abnormalStopSession 的 bash 版、§4.16.3）：只讀共享狀態檔，不看 record.pid（E2）。
-# 條件：phase＝stopping、pid 是正整數且 kill -0 失敗、session 是存在的目錄、段落待收尾（錄音/tracks/ 有 seg-*.mov，
-# 且 finalize.json 不存在、或 videoPublishedAt 為 null、或舊 schema 兩個鍵都沒有）。成立就印場次路徑，否則什麼都不印。
+# 條件：phase＝recording（錄製中消失，含暫停中）或 stopping、pid 是正整數且 kill -0 失敗、session 是存在的目錄、
+# 段落待收尾（錄音/tracks/ 有 seg-*.mov，且 finalize.json 不存在、或 videoPublishedAt 為 null、或舊 schema 兩個鍵都沒有）。成立就印場次路徑，否則什麼都不印。
 abnormal_stop_session() {
   python3 - "${STATUS_FILE}" <<'PY' 2>/dev/null
 import glob, json, os, sys
@@ -1206,7 +1208,7 @@ try:
     st = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
     sys.exit(0)
-if not isinstance(st, dict) or st.get("phase") != "stopping":
+if not isinstance(st, dict) or st.get("phase") not in ("recording", "stopping"):
     sys.exit(0)
 pid, sess = st.get("pid"), st.get("session")
 if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
