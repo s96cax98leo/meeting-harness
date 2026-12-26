@@ -192,6 +192,8 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 
 - 已核准的既有測試修改（使用者 2026-12-26，intent §5.2）：第 1、2、5、6、7 項由本子計劃的 `capture-red` 執行。
 - 第 5、6 項：`allCases` 的預期加 `.sleep`，並把「恰為六個」的說明改成七個。
+- 2026-12-26 修訂 C-4.1.6、C-4.1.7，新增 C-4.1.21：驗證時發現「從第一個聲音起就補」與「壅塞時不補」對接著往前走的時間戳互相衝突。改成先留著、確認後再寫。由主 session 依使用者的全權授權決定，使用者沒有逐條看過。
+- 已知例外：醒後壅塞以平時 1.5 倍速以下送完時可能誤補（ADR adr-rf-sleep-switch〈後果〉的已知限制）。
 
 ## 7. 疑慮
 
