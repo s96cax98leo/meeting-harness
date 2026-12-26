@@ -56,6 +56,13 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private var scale: Double
     private var stream: SCStream!
     var t0 = hostSeconds()
+    // 開錄成功後才收 sample（recorder-fixes capture spec C-4.2.*；ADR adr-rf-failed-start.md）。只在 q 上讀寫。
+    /// 採用中的 stream：startCapture() 成功後才設定；其他 stream 送來的 sample 與中斷回報都不進錄製流程
+    private var activeStream: SCStream?
+    /// 還沒採用就回報中斷的 stream；採用的正是它時補走中斷流程
+    private var earlyStops: [(stream: SCStream, error: Error)] = []
+    /// 採用前收到的最後一個 complete 幀；採用時重新打戳寫入，否則靜止的視窗會一直沒有影片
+    private var earlyFrame: (stream: SCStream, sample: CMSampleBuffer)?
 
     // 段落（design §7.2；開段／寫入／收段的判斷在 Core 的 SegmentScheduler，spec §4.36.10）
     var scheduler = SegmentScheduler(segmentSeconds: Double(segmentSeconds))
@@ -91,12 +98,20 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     // 監看
     var sysPeak = PeakWindow(windowSeconds: 0.5)
     var micPeak = PeakWindow(windowSeconds: 0.5)
-    var sysSilence = SilenceDetector(thresholdDBFS: -60, seconds: 15)
-    var micSilence = SilenceDetector(thresholdDBFS: -60, seconds: 15)
+    var sysSilence = SilenceAlarm(thresholdDBFS: -60, seconds: silenceAlertSeconds, windowSeconds: 0.5)
+    var micSilence = SilenceAlarm(thresholdDBFS: -60, seconds: silenceAlertSeconds, windowSeconds: 0.5)
     var black = BlackDetector(ratio: 0.01, seconds: 5)
     private var suspended = SuspendedDetector(seconds: 5)
     var lastFormat: [AudioSource: AudioFormat] = [:]
     private var lastBlackSample = -10.0      // 只在 screenQ 上讀寫
+
+    // 電腦睡眠（recorder-fixes capture spec C-4.1.*；用法在 RecordingSession+Sleep.swift）
+    var sleepClock = SleepClock()
+    var sleepLedger = SleepLedger()
+    var audioLag = AudioLagCorrector()
+    var audioResumeSince: [AudioSource: Double] = [:]   // 還沒寫「恢復」log 的路 → 醒來的時刻（host clock 秒）
+    var audioShift: [AudioSource: Double] = [:]         // 各路上一個緩衝補正的秒數
+    var audioRetimeFailed = false                       // 改時間戳失敗的 log 只寫一次
 
     // 停止
     var stopping = false
@@ -212,7 +227,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
 
         try? String(getpid()).write(to: ctx.pidURL, atomically: true, encoding: .utf8)
 
-        // writer 在第一個 sample 到達時才建（design §7.2），所以 startCapture 失敗不會留下任何 seg-*.mov。
+        // startCapture() 成功、採用那條 stream 之後才收 sample、建 writer，所以開錄失敗不會留下任何 seg-*.mov（C-4.2.2）。
         // 第一次失敗：記 log、丟掉這條 stream、等 startCaptureRetryDelaySeconds、以同一組 filter 與設定重建後重試一次（§7.6）。
         // startCapture 失敗時記錯誤的 domain、code 與當下的輸入／輸出裝置（meeting-speed spec §4.10.2）
         func logStartCaptureError(_ error: Error) {
@@ -242,22 +257,28 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 fail(code: 5, "startCapture 失敗：\(error.localizedDescription)")
             }
         }
+        let started: SCStream = stream
+        q.sync { adoptStream(started) }
         log.line("● 開始錄製：視窗 [\(window.windowID)]、畫布 \(cfg.width)×\(cfg.height) px、場次 \(ctx.session.path)")
-        q.sync { controlEnabled = true }
-        status.update {
-            $0.phase = .recording
-            $0.code = 0
-            $0.message = "錄製中"
-            // R2 選用欄位（spec §3.10）：controlVersion 讓 menu bar／CLI 知道可以送控制
-            $0.controlVersion = controlProtocolVersion
-            $0.recordingStartedAt = isoNow()
-            $0.paused = false
-            $0.micMuted = false
-            $0.pausedSeconds = 0
-            $0.markers = 0
+        q.sync {
+            guard !stopping else { return }     // 採用時補走了中斷流程：不得把 stopping 蓋回 recording
+            controlEnabled = true
+            status.update {
+                $0.phase = .recording
+                $0.code = 0
+                $0.message = "錄製中"
+                // R2 選用欄位（spec §3.10）：controlVersion 讓 menu bar／CLI 知道可以送控制
+                $0.controlVersion = controlProtocolVersion
+                $0.recordingStartedAt = isoNow()
+                $0.paused = false
+                $0.micMuted = false
+                $0.pausedSeconds = 0
+                $0.markers = 0
+            }
         }
 
         q.sync {
+            guard !stopping else { return }
             let devices = meta.devices
             let mon = AudioDeviceMonitor(queue: q) { [weak self] kind, from, to in self?.deviceChanged(kind, from, to) }
             mon.start(initial: devices)
@@ -283,6 +304,23 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             fail(code: 5, "掛不上擷取輸出：\(error.localizedDescription)")
         }
         return s
+    }
+
+    /// startCapture() 已成功：從這裡起才收這條 stream 的 sample。它若在採用前就回報過中斷，補走原本的中斷流程（C-4.2.3）。
+    private func adoptStream(_ s: SCStream) {
+        activeStream = s
+        let early = earlyStops.first { $0.stream === s }
+        let frame = earlyFrame.flatMap { $0.stream === s ? $0.sample : nil }
+        earlyStops.removeAll()
+        earlyFrame = nil
+        if let early {
+            self.stream(s, didStopWithError: early.error)
+            return
+        }
+        let pts = CMClockGetTime(CMClockGetHostTimeClock())
+        if let frame, let copy = retimedVideoSample(frame, pts: pts) {
+            ingest(copy, track: .video, start: pts, end: pts, formatChangedOn: nil)
+        }
     }
 
     /// 開錄前就失敗：寫 failed 狀態後結束（已落盤段落保留）。
@@ -331,6 +369,12 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         q.async {
+            // 還沒採用（或重試時換掉）的 stream：只記下，由 startCapture() 的結果決定；採用時 adoptStream 會補走
+            guard stream === self.activeStream else {
+                self.log.line("⚠ 還沒採用的擷取串流回報中斷：\(error.localizedDescription)")
+                self.earlyStops.append((stream, error))
+                return
+            }
             // t7（§6 第 103 條）：使用者從選單列的系統「畫面錄製」指示按停止 → 一般停止（結束碼 0），不是中斷
             if isUserStoppedStream(error) {
                 self.log.line("● 使用者從系統的畫面錄製指示停止，照一般停止收尾")
@@ -361,6 +405,11 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             let writable = st == .complete && pts.isValid && sb.imageBuffer != nil
             let heartbeat = st == .idle && pts.isValid      // 影片心跳只由 idle sample 驅動（spec §4.4.10）
             q.async { [self] in
+                guard stream === activeStream else {
+                    if writable, activeStream == nil { earlyFrame = (stream, sb) }
+                    return
+                }
+                noticeSleep()
                 onScreen(t: t, status: st, ratio: ratio)
                 if writable { ingest(sb, track: .video, start: pts, end: pts, formatChangedOn: nil) }
                 if heartbeat { videoHeartbeat(pts) }
@@ -373,11 +422,18 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             let fmt = audioFormat(of: buf)
             let db = rmsDBFS(sampleBuffer: buf)
             let end = audioEnd(buf, pts: pts, format: fmt)
-            q.async {
-                let changed = self.onAudio(src, t: t, format: fmt, dbfs: db)
+            let arrival = hostSeconds()
+            q.async { [self] in
+                guard stream === activeStream else { return }
+                noticeSleep()
+                // 睡醒後時間戳落後就補正；音量時段與寫檔用同一個補正後的時間
+                let (out, shift) = correctedAudio(src, buf, end: end, arrival: arrival)
+                let changed = onAudio(src, t: t + shift, format: fmt, dbfs: db)
                 guard pts.isValid else { return }
-                self.ingest(buf, track: src == .system ? .system : .mic, start: pts, end: end,
-                            formatChangedOn: changed ? src : nil)
+                let start = shift == 0 ? pts : CMSampleBufferGetPresentationTimeStamp(out)
+                ingest(out, track: src == .system ? .system : .mic, start: start,
+                       end: shift == 0 ? end : audioEnd(out, pts: start, format: fmt),
+                       formatChangedOn: changed ? src : nil)
             }
         @unknown default:
             break
@@ -517,6 +573,8 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             pendingResumeEvent = false
             resumedSegmentOpened(at: b)
         }
+        // 睡眠紀錄（C-4.1.10）：不看換段原因，只要這段起點不早於發現睡眠的時刻就記一筆、通知一次
+        if let event = sleepLedger.take(segmentStartedAt: round3(b.seconds - t0)) { recordSleepEvent(event, resumed: true) }
     }
 
     // MARK: - 監看（計時；音量時段、磁碟與告警在 RecordingSession+Monitor.swift）
@@ -686,6 +744,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             return
         }
         log.line("● 開始優雅停止")
+        noticeSleep()       // 一醒來就停止：睡眠發生在停止之前，要先記帳（C-4.1.19）
         stopping = true
         for t in timers { t.cancel() }
         timers.removeAll()
