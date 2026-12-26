@@ -42,6 +42,8 @@ let mrtRFCaptureTests: [MRTCase] = [
     ("testRFAudioHoldTracksIndependent", testRFAudioHoldTracksIndependent),
     ("testRFAudioHoldBriefThenGap", testRFAudioHoldBriefThenGap),
     ("testRFAudioHoldBurstReleasedAsIs", testRFAudioHoldBurstReleasedAsIs),
+    ("testRFAudioHoldBurstThenSteady", testRFAudioHoldBurstThenSteady),
+    ("testRFSchedulerPrevAwaitsAudioAfterWake", testRFSchedulerPrevAwaitsAudioAfterWake),
     ("testRFSchedulerDeviceChangeWaitsForHeldAudio", testRFSchedulerDeviceChangeWaitsForHeldAudio),
     ("testRFRetimedAudioSample", testRFRetimedAudioSample),
     ("testRFSleepNotificationText", testRFSleepNotificationText),
@@ -717,7 +719,7 @@ func testRFAudioHoldPassesOldAudio() throws {
     mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) < 1e-9 }, "睡前排隊的聲音不改時間戳")
 }
 
-// C-4.1.21：還沒確認就暫停、停止、又睡著或不再有聲音：照原本的時間戳寫出，不得丟掉
+// C-4.1.21：還沒確認就暫停、停止、又睡著或不再有聲音：都要寫出，落後沒有變小就照落後補正
 func testRFAudioHoldReleasedUndecided() throws {
     var p = mrtRFAwake()
     p.wake(at: 100)
@@ -756,6 +758,18 @@ func testRFAudioHoldBriefThenGap() throws {
     mrtEqual(p.written.count, 60, "不再有聲音：留滿就寫出")
     p.hear(real: 108.52, count: 100, behind: 6)
     mrtEqual(p.written.count, 160, "一個都不能少")
+    mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) <= 0.1 }, "中斷前後都要對齊")
+}
+
+/// 第一批晚到、一口氣送完後才持平，不到 0.3 秒就中斷：看最後一小段，照落後補正。
+func testRFAudioHoldBurstThenSteady() throws {
+    var p = mrtRFAwake()
+    p.wake(at: 100)
+    p.hear(real: 106.02, count: 25, behind: 6) { _, r in max(r + 0.05, 106.3) }
+    mrtEqual(p.written.count, 50, "前提：都先留著")
+    p.take(p.hold.expired(.system, now: 106.3 + audioHoldMaxSeconds), at: 108.3)
+    p.hear(real: 109.02, count: 100, behind: 6)
+    mrtEqual(p.written.count, 175, "一個都不能少")
     mrtExpect(p.written.allSatisfy { abs($0.end - $0.real) <= 0.1 }, "中斷前後都要對齊")
 }
 
@@ -1134,4 +1148,26 @@ func testRFSchedulerDeviceChangeWaitsForHeldAudio() throws {
     mrtExpect(!opened(send(.mic, 100.5)), "另一路放出的聲音也不換段")
     let next = send(.video, 103)
     mrtExpect(next.contains(.open(segment: 3, reason: .outputDeviceChange, boundary: 103)), "放出後的第一個新內容換段：\(next)")
+}
+
+/// 睡醒後影片先開新段、聲音還沒到：舊段要等聲音，輸出裝置變更也先不換段；兩路聲音都到了才結束等待。
+func testRFSchedulerPrevAwaitsAudioAfterWake() throws {
+    var s = SegmentScheduler(segmentSeconds: 60)
+    func send(_ t: SchedulerTrack, _ start: Double) -> [SchedulerAction] {
+        s.handle(.sample(track: t, start: start, end: start + 0.02, formatChanged: false))
+    }
+    _ = send(.video, 90)
+    mrtExpect(!s.prevAwaitsAudio, "沒睡過：不等")
+    _ = s.handle(.wake(at: 100))
+    _ = send(.video, 101.5)
+    mrtExpect(s.prevAwaitsAudio, "睡醒換段後聲音還沒到：要等")
+    _ = s.handle(.outputDeviceChange)
+    mrtEqual(send(.video, 102), [.write(segment: 2, track: .video)], "等聲音時先不因裝置變更換段")
+    mrtEqual(send(.system, 100), [.write(segment: 1, track: .system)], "早於新段起點的聲音寫進舊段")
+    _ = send(.system, 101.6)
+    mrtExpect(s.prevAwaitsAudio, "麥克風還沒到：繼續等")
+    mrtEqual(send(.mic, 101.6), [.write(segment: 2, track: .mic), .finish(segment: 1)], "都到了：舊段收尾")
+    mrtExpect(!s.prevAwaitsAudio, "不再等")
+    mrtExpect(send(.video, 102.5).contains(.open(segment: 3, reason: .outputDeviceChange, boundary: 102.5)), "之後才換段")
+    mrtExpect(!s.prevAwaitsAudio, "其他原因的換段照舊")
 }

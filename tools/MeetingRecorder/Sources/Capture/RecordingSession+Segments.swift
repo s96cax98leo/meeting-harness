@@ -26,12 +26,14 @@ extension RecordingSession {
         schedulePrevTimeout(p)
     }
 
-    /// 還有先留著的聲音時舊段再等 1 秒（最多留 audioHoldMaxSeconds）：放出的可能屬於舊段（C-4.1.21）。
-    private func schedulePrevTimeout(_ p: Int) {
+    /// 還有先留著的聲音（最多留 audioHoldMaxSeconds），或睡醒後聲音還沒送到（最多等 wakePrevMaxSeconds）時，
+    /// 舊段再等 1 秒：那些聲音可能屬於舊段（C-4.1.21）。
+    private func schedulePrevTimeout(_ p: Int, waited: Double = 1) {
         q.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self else { return }
-            if self.scheduler.prev == p, self.audioHold.earliestStart != nil {
-                self.schedulePrevTimeout(p)
+            if self.scheduler.prev == p, self.audioHold.earliestStart != nil
+                || (self.scheduler.prevAwaitsAudio && waited < wakePrevMaxSeconds) {
+                self.schedulePrevTimeout(p, waited: waited + 1)
             } else {
                 self.dispatch(.prevTimeout(segment: p))
             }

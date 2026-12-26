@@ -34,6 +34,9 @@ struct SegmentScheduler {
     /// 醒後先留著、還沒交進來的聲音最早的起點（AudioHold.earliestStart）；每個 sample 之前由呼叫端更新。
     var heldAudioStart: Double?
 
+    /// 睡醒換段留下的舊段還在等聲音：至少一路還沒送來新段的聲音，晚到的可能屬於舊段。
+    var prevAwaitsAudio: Bool { prev != nil && prevFromSleep && !prevSawPast.isSuperset(of: [.system, .mic]) }
+
     /// 已處理 sample 的最大 end（prevOnly、drop 不更新；spec §4.18.2）。
     private var maxEnd: Double?
     private var lastIndex = 0
@@ -47,6 +50,7 @@ struct SegmentScheduler {
     private var nextBoundary: Double?
     private var prevEnd: Double = 0
     private var prevSawPast: Set<SchedulerTrack> = []
+    private var prevFromSleep = false                 // prev 是睡醒換段留下的
     private var lastFormatChange: [SchedulerTrack: Double] = [:]
     private var stopped = false
 
@@ -106,8 +110,9 @@ struct SegmentScheduler {
             break
         }
         if end > (maxEnd ?? -Double.infinity) { maxEnd = end }
-        // 還有留著的聲音時先不因輸出裝置變更換段：再換一次就會收掉它們所屬的舊段（C-4.1.21；最多留 audioHoldMaxSeconds）
-        if outputDeviceChangePending, heldAudioStart != nil { outputDeviceChangeFrom = maxEnd ?? start }
+        // 還有留著、或還沒送到的醒後聲音時，先不因輸出裝置變更換段：再換一次就會收掉它們所屬的舊段（C-4.1.21）
+        let audioDue = heldAudioStart != nil || prevAwaitsAudio
+        if outputDeviceChangePending, audioDue { outputDeviceChangeFrom = maxEnd ?? start }
 
         var actions: [SchedulerAction] = []
         if let reason = openReason(route: route, hasCurrent: current != nil, everOpened: everOpened,
@@ -124,7 +129,7 @@ struct SegmentScheduler {
         } else if formatChanged, let cs = currentStart, formatSwitchAllowed(track, at: start), start > cs {
             // 格式變更提前換段：以第一個新格式 sample 的起點為邊界（design §7.5）
             actions += openSegment(boundary: start, reason: .formatChange)
-        } else if outputDeviceChangePending, heldAudioStart == nil, let cs = currentStart, start >= max(cs, outputDeviceChangeFrom) {
+        } else if outputDeviceChangePending, !audioDue, let cs = currentStart, start >= max(cs, outputDeviceChangeFrom) {
             // 輸出裝置變更：下一個 sample 提前換段（R3-D9）
             actions += openSegment(boundary: max(start, cs), reason: .outputDeviceChange)
         } else if let nb = nextBoundary, start >= nb || end > nb {
@@ -169,6 +174,7 @@ struct SegmentScheduler {
         if let old = current {
             if let p = prev { actions.append(.finish(segment: p)) }
             prev = old
+            prevFromSleep = reason == .sleep
             prevEnd = b
             prevSawPast = []
         }
@@ -200,6 +206,7 @@ struct SegmentScheduler {
             if currentHasContent {
                 if let p = prev { actions.append(.finish(segment: p)) }
                 prev = c
+                prevFromSleep = false
                 prevEnd = gate.cutPoint ?? currentStart ?? 0
                 prevSawPast = []
             } else {

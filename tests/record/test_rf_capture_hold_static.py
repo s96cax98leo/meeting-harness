@@ -31,6 +31,14 @@ class HeldAudioStatic(rf.RFStatic):
         r2.assert_in_order(self, self.session_body("ingest"),
                            ["heldAudioStart = audioHold.earliestStart", ".handle(event)"], "交給排程器")
 
+    # 舊段收尾：留著的聲音放出前要等；睡醒後聲音還沒到時也等，但有上限
+    def test_prev_timeout_waits_for_audio(self):
+        src = rf.SESSION.with_name("RecordingSession+Segments.swift")
+        wait = r2.body(self, r2.code(self, src), "schedulePrevTimeout", where=src.name)
+        self.assertRegex(wait, r"audioHold\.earliestStart != nil\s*\|\| "
+                               r"\(self\.scheduler\.prevAwaitsAudio && waited < wakePrevMaxSeconds\)")
+        self.assertRegex(wait, r"waited: waited \+ 1\)")
+
     # 補正值在 settledAudio 算：暫停中也要算（C-4.1.6、C-4.1.18）
     def test_settled_audio_ignores_pause(self):
         settled = r2.body(self, r2.code(self, rf.SLEEP), "settledAudio", where=rf.SLEEP.name)

@@ -111,6 +111,9 @@ struct AudioLagCorrector {
 /// 還分不清是落後還是壅塞的聲音最多先留這麼久。聲音一直有來、留滿還沒確認就是壅塞（落後一路在變小），照原本的時間戳寫。
 let audioHoldMaxSeconds: Double = 2.0
 
+/// 睡醒換段後，舊段最多等這麼久才收尾：醒後畫面可能先到，時間戳早於新段起點的聲音晚到時只有舊段收得到（C-4.1.21）。
+let wakePrevMaxSeconds: Double = 5.0
+
 /// 醒後還分不清的聲音先留著不寫（C-4.1.21）。寫檔端只保留新段第一個聲音的位移，它錯了整段就錯開，
 /// 所以會進新段（補正後起點 ≥ D）的要等 AudioLagCorrector 確認；早於 D 的只會進舊段，晚寫反而會錯過舊段，立刻寫。
 struct AudioHold<Item> {
@@ -124,15 +127,18 @@ struct AudioHold<Item> {
         var start = 0.0             // 第一個留著的聲音的起點（照還沒確認時的補正值）
         var lastEnd = 0.0
         var gaveUp = false          // 這次醒來已留滿過，不再留
-        var firstLag = 0.0, lastLag = 0.0, lastArrival = 0.0, usualLag = 0.0
+        var lags: [(arrival: Double, lag: Double)] = []     // 與 held 一一對應
+        var usualLag = 0.0
 
-        /// 沒等到確認就要寫出時，照手上的證據選補正值：留著的期間落後變小得比壅塞慢（與 isSteady 同一個比例）就是時間戳落後。
+        /// 沒等到確認就要寫出時，照手上的證據選補正值：最後 0.1 秒落後變小得比壅塞慢（與 isSteady 同一個比例）就是時間戳落後。
+        /// 只看最後一小段：第一批可能另外晚到、一口氣送完，之後才持平。
         /// 落後時照原本的時間戳寫會早於新段起點，寫檔端會把後面的聲音跟著往前擠、剪掉。
         var unconfirmed: [Ready] {
-            let shrink = firstLag - lastLag
-            let limit = (lastArrival - since) * audioLagSteadyTolerance / audioLagSteadySeconds + 0.01   // 0.01＝送達抖動
-            guard shrink <= limit else { return held }
-            return held.map { Ready(item: $0.item, shift: lastLag - usualLag) }
+            guard let last = lags.last,
+                  let from = lags.last(where: { last.arrival - $0.arrival >= 0.1 }) ?? lags.first else { return held }
+            let limit = (last.arrival - from.arrival) * audioLagSteadyTolerance / audioLagSteadySeconds + 0.01  // 0.01＝送達抖動
+            guard from.lag - last.lag <= limit else { return held }
+            return held.map { Ready(item: $0.item, shift: last.lag - usualLag) }
         }
     }
     private var wokeAt: Double?
@@ -154,8 +160,9 @@ struct AudioHold<Item> {
         defer { tracks[s] = k }
         let now = Ready(item: item, shift: shift)
         if undecided, !k.gaveUp, let d = wokeAt, !k.held.isEmpty || start + shift >= d - 1e-6 {
-            if k.held.isEmpty { (k.since, k.start, k.firstLag) = (arrival, start + shift, arrival - end) }
-            (k.lastArrival, k.lastLag, k.usualLag) = (arrival, arrival - end, usualLag)
+            if k.held.isEmpty { (k.since, k.start, k.lags) = (arrival, start + shift, []) }
+            k.lags.append((arrival, arrival - end))
+            k.usualLag = usualLag
             k.held.append(now)
             k.lastEnd = end
             guard arrival - k.since >= audioHoldMaxSeconds else { return [] }
