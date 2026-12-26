@@ -114,7 +114,7 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 | C-4.1.18 | 當 `noticeSleep` 發現睡眠時，不論在錄製中、暫停中或停止中，系統應立刻寫一行含「電腦睡眠約 N 秒」與發現時刻 D 的 log，而且寫在送 `.wake` 給排程器之前。暫停中與停止中只寫 log：不寫 `sleepEvents`、不通知。 | `static::SleepStatic.test_sleep_logged_on_detect` |
 | C-4.1.19 | 當醒後沒有開成任何新段就停止時，錄製實例應補恰一筆 `segmentStartedAt` 為 null 的 `sleepEvents`，並發恰一則通知：標題同 C-4.1.10，內文「電腦睡眠約 22 秒，這段時間沒有錄到；醒來後到停止前也沒有新的內容。」。捨棄這次錄製時不補、不通知。 | `swift:testRFSleepLedger`、`swift:testRFSleepNotificationText`；`static::SleepStatic.test_ledger_flushed_at_stop`（`drainWriters` 呼叫 `takeAtStop(`） |
 | C-4.1.20 | 當 `.wake` 之後的新段因 `.writerFailure` 或 `.resume` 開啟、且邊界 ≥ D 時，原因應維持原本的那一種，`wakePoint` 應清為 nil，不得再因同一次睡眠多換一段。 | `swift:testRFSchedulerWakeClearedByOtherSwitch` |
-| C-4.1.21 | 醒後還分不清是落後還是壅塞、而且補正後起點 ≥ D（會進新段）的聲音，應先留著不寫：確認落後就連同確認後的補正值依序寫出，確認時間戳正確，或聲音一直有來、留滿 2 秒仍未確認，就照原本的時間戳寫出。新段第一個聲音與真正時刻相差應 < 0.3 秒（落後 3、11、16 秒，且等了同樣秒數才有聲音）。起點早於 D 的聲音應立刻寫。暫停、停止、又睡著之前，以及不再有聲音滿 2 秒時，留著的都應寫出，不得丟掉；這時還沒確認，留著的期間落後沒有變小就照落後補正，一路變小就照原本的時間戳。還有留著的聲音時，輸出裝置變更應等放出後才換段。 | `swift:testRFAudioHold*`、`swift:testRFSchedulerDeviceChangeWaitsForHeldAudio`；`static::SleepStatic.test_held_audio_released`、`test_rf_capture_hold_static` |
+| C-4.1.21 | 醒後還分不清是落後還是壅塞、而且補正後起點 ≥ D（會進新段）的聲音，應先留著不寫：確認落後就連同確認後的補正值依序寫出，確認時間戳正確，或聲音一直有來、留滿 2 秒仍未確認，就照原本的時間戳寫出。新段第一個聲音與真正時刻相差應 < 0.3 秒（落後 3、11、16 秒，且等了同樣秒數才有聲音）。起點早於 D 的聲音應立刻寫。暫停、停止、又睡著之前，以及不再有聲音滿 2 秒時，留著的都應寫出，不得丟掉；這時還沒確認，最後 0.1 秒落後沒有變小就照落後補正，還在變小就照原本的時間戳。睡醒換段後，在兩路聲音都送到新段之前，舊段應再等，最多 5 秒，早於新段起點而晚到的聲音寫進舊段。還有留著或在等的聲音時，輸出裝置變更應等它們寫完（或等滿）才換段。 | `swift:testRFAudioHold*`、`swift:testRFSchedulerDeviceChangeWaitsForHeldAudio`、`swift:testRFSchedulerPrevAwaitsAudioAfterWake`；`static::SleepStatic.test_held_audio_released`、`test_rf_capture_hold_static` |
 
 ### 4.2 B2 開錄失敗不留殘段
 
@@ -194,7 +194,9 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 - 第 5、6 項：`allCases` 的預期加 `.sleep`，並把「恰為六個」的說明改成七個。
 - 2026-12-26 修訂 C-4.1.6、C-4.1.7，新增 C-4.1.21：驗證時發現「從第一個聲音起就補」與「壅塞時不補」對接著往前走的時間戳互相衝突。改成先留著、確認後再寫。由主 session 依使用者的全權授權決定，使用者沒有逐條看過。
 - 2026-12-26 再次修訂 C-4.1.21，並補 C-4.1.2 的邊界說明：第二輪驗證發現，一路只來一下就停時，照原本的時間戳寫會落在新段起點之前，後面的聲音跟著被剪掉；留著時又因輸出裝置變更換段，舊段會提早收尾。`testRFAudioHoldReleasedUndecided` 原本要求補 0 秒，隨條文改成照落後補正。由主 session 依全權授權決定，使用者沒有逐條看過。
-- 已知例外：還留著聲音的 2 秒內某一路聲音格式變更時仍會立刻換段（同一段寫不了兩種格式），另一路留著的聲音可能少掉，最多約 2 秒。
+- 2026-12-26 第三次修訂 C-4.1.21：第三輪驗證發現，醒後畫面先開新段、時間戳正確的聲音晚 1 秒以上才到時，舊段已收尾，段首聲音會少掉；另補「落後先變小再持平就中斷」的判斷。核准方式同上。
+- 已知例外：只留到極少數聲音（約 0.1 秒以內）時看不出落後有沒有變小，可能誤補這一小段；聲音晚到超過 5 秒時，早於新段起點的部分仍會少掉。
+- 已知例外：還留著或在等聲音時某一路聲音格式變更時仍會立刻換段（同一段寫不了兩種格式），另一路留著的聲音可能少掉，最多約 2 秒。
 - 已知例外：醒後壅塞以平時 1.5 倍速以下送完時可能誤補（ADR adr-rf-sleep-switch〈後果〉的已知限制）。
 
 ## 7. 疑慮
