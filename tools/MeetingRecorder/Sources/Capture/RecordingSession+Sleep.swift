@@ -11,6 +11,16 @@ private let machTickSeconds: Double = {
     return Double(info.numer) / Double(info.denom) / 1_000_000_000
 }()
 
+/// 送達的一個聲音緩衝與寫它要用的資料（先留著時一起留；C-4.1.21）。
+struct AudioArrival {
+    let sample: CMSampleBuffer
+    let t: Double               // 原本的 PTS，錄製時鐘
+    let pts: CMTime, end: CMTime
+    let format: AudioFormat?
+    let dbfs: Double?
+    let arrival: Double         // 送達時刻（host clock 秒）
+}
+
 extension RecordingSession {
     /// 比對睡眠時停的時鐘與照走的時鐘，發現剛睡過就寫 log、記帳，並請排程器在 D 之後換段。
     /// 每個 sample 寫檔之前、每 0.5 秒的 closeLevels、開始停止時各呼叫一次。
@@ -22,7 +32,9 @@ extension RecordingSession {
         let at = String(format: "%.3f", d)
         log.line("● 電腦睡眠約 \(Int(seconds.rounded())) 秒，在錄製時鐘 \(at) 秒發現")
         // 聲音的時間戳不論有沒有在寫檔都要重新檢查：暫停中睡過，繼續之後一樣可能落後
+        releaseHeldAudio()      // 還留著的是這次睡著之前的
         audioLag.wake(at: host)
+        audioHold.wake(at: host)
         for source in [AudioSource.system, .mic] { audioResumeSince[source] = host }
         // 暫停中與停止中只寫 log：那段本來就不錄
         guard !gate.paused, !stopping else { return }
@@ -42,15 +54,29 @@ extension RecordingSession {
         }
     }
 
-    /// 醒後聲音的時間戳落後時，回補正過的緩衝與補了幾秒；不必補（或補不了）時回原緩衝與 0。
-    /// end、arrival 是 host clock 秒數：原本的結束時間戳、送達時刻。
-    func correctedAudio(_ source: AudioSource, _ sb: CMSampleBuffer, end: CMTime,
-                        arrival: Double) -> (sample: CMSampleBuffer, shift: Double) {
-        guard end.isNumeric else { return (sb, 0) }
-        var shift = audioLag.offset(source, end: end.seconds, arrival: arrival)
-        var out = sb
+    /// 來了一個聲音：算出要補幾秒；醒後還分不清、又會進新段的先留著。回現在要依序寫出的聲音與各自要補的秒數。
+    func settledAudio(_ source: AudioSource, _ a: AudioArrival) -> [AudioHold<AudioArrival>.Ready] {
+        guard a.end.isNumeric else { return [.init(item: a, shift: 0)] }
+        let shift = audioLag.offset(source, end: a.end.seconds, arrival: a.arrival)
+        return audioHold.feed(source, a, start: a.pts.seconds, end: a.end.seconds, arrival: a.arrival, shift: shift,
+                              undecided: audioLag.isUndecided(source))
+    }
+
+    /// 把還留著的聲音寫出來：expiredAt 為 nil 時全部，否則只寫到那個時刻（host clock 秒）已留滿的。
+    func releaseHeldAudio(expiredAt now: Double? = nil) {
+        for source in [AudioSource.system, .mic] {
+            let ready = now.map { audioHold.expired(source, now: $0) } ?? audioHold.release(source)
+            for r in ready { writeAudio(source, r.item, shift: r.shift) }
+        }
+    }
+
+    /// 要補 wanted 秒時，回補正過的緩衝與實際補了幾秒；不必補（或補不了）時回原緩衝與 0。
+    func correctedAudio(_ source: AudioSource, _ a: AudioArrival, shift wanted: Double) -> (sample: CMSampleBuffer, shift: Double) {
+        guard a.end.isNumeric else { return (a.sample, 0) }
+        var shift = wanted
+        var out = a.sample
         if shift != 0 {
-            if let copy = retimedAudioSample(sb, by: shift) {
+            if let copy = retimedAudioSample(a.sample, by: shift) {
                 out = copy
             } else {
                 shift = 0
@@ -60,7 +86,7 @@ extension RecordingSession {
                 }
             }
         }
-        logAudioResume(source, end: end.seconds, arrival: arrival, shift: shift)
+        logAudioResume(source, end: a.end.seconds, arrival: a.arrival, shift: shift)
         return (out, shift)
     }
 

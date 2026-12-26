@@ -72,6 +72,9 @@ struct AudioLagCorrector {
         }
     }
 
+    /// 醒後檢查中，這一路的落後超過門檻、還分不清是時間戳落後還是壅塞（問的是最近一次 offset 之後的狀態）。
+    func isUndecided(_ s: AudioSource) -> Bool { tracks[s]?.wokeAt != nil && tracks[s]?.steady != nil }
+
     /// end＝sample 原本的結束時間戳，arrival＝送達時刻；回要加到時間戳的秒數。
     mutating func offset(_ s: AudioSource, end: Double, arrival: Double) -> Double {
         var k = tracks[s] ?? Track()
@@ -99,6 +102,66 @@ struct AudioLagCorrector {
         k.lastEnd = end
         k.lastCorrectedEnd = end + k.applied
         return k.applied
+    }
+}
+
+/// 還分不清是落後還是壅塞的聲音最多先留這麼久；留滿還沒確認就是壅塞（落後一路在變小），照原本的時間戳寫。
+let audioHoldMaxSeconds: Double = 2.0
+
+/// 醒後還分不清的聲音先留著不寫（C-4.1.21）。寫檔端只保留新段第一個聲音的位移，它錯了整段就錯開，
+/// 所以會進新段（補正後起點 ≥ D）的要等 AudioLagCorrector 確認；早於 D 的只會進舊段，晚寫反而會錯過舊段，立刻寫。
+struct AudioHold<Item> {
+    struct Ready {
+        let item: Item
+        let shift: Double
+    }
+    private struct Track {
+        var held: [Ready] = []      // shift＝還沒確認時的補正值
+        var since = 0.0             // 第一個留著的聲音的送達時刻
+        var lastEnd = 0.0
+        var gaveUp = false          // 這次醒來已留滿過，不再留
+    }
+    private var wokeAt: Double?
+    private var tracks: [AudioSource: Track] = [:]
+
+    /// 醒來的時刻 D。呼叫前要先把留著的寫出（release），否則會被當成這次醒後的聲音。
+    mutating func wake(at d: Double) {
+        wokeAt = d
+        for s in tracks.keys { tracks[s]?.gaveUp = false }
+    }
+
+    /// 來了一個聲音（start、end 為原本的時間戳）；回現在要依序寫出的聲音，空的代表先留著。
+    mutating func feed(_ s: AudioSource, _ item: Item, start: Double, end: Double, arrival: Double, shift: Double,
+                       undecided: Bool) -> [Ready] {
+        var k = tracks[s] ?? Track()
+        defer { tracks[s] = k }
+        let now = Ready(item: item, shift: shift)
+        if undecided, !k.gaveUp, let d = wokeAt, !k.held.isEmpty || start + shift >= d - 1e-6 {
+            if k.held.isEmpty { k.since = arrival }
+            k.held.append(now)
+            k.lastEnd = end
+            guard arrival - k.since >= audioHoldMaxSeconds else { return [] }
+            k.gaveUp = true
+            defer { k.held = [] }
+            return k.held
+        }
+        // 時間戳倒退才確認的落後只從這個聲音開始；先前留著的是接著往前走的，時間戳正確
+        let settled = !undecided && end >= k.lastEnd
+        defer { k.held = [] }
+        return k.held.map { settled ? Ready(item: $0.item, shift: shift) : $0 } + [now]
+    }
+
+    /// 還沒確認就要寫出（暫停、停止、又睡著）：照還沒確認時的補正值。
+    mutating func release(_ s: AudioSource) -> [Ready] {
+        defer { tracks[s]?.held = [] }
+        return tracks[s]?.held ?? []
+    }
+
+    /// 不再有聲音進來時由計時器呼叫：留滿了就寫出。
+    mutating func expired(_ s: AudioSource, now: Double) -> [Ready] {
+        guard let k = tracks[s], !k.held.isEmpty, now - k.since >= audioHoldMaxSeconds - 1e-6 else { return [] }
+        tracks[s]?.gaveUp = true
+        return release(s)
     }
 }
 

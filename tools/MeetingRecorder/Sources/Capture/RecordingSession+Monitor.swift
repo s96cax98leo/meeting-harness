@@ -42,6 +42,7 @@ extension RecordingSession {
     /// 平時延後 0.3 秒收斂（音訊緩衝送達比 PTS 晚幾十毫秒，太早收斂會把有聲音的時段誤記成空的）；停止時收到底。
     func closeLevels(final: Bool = false) {
         noticeSleep()       // 醒後沒有任何 sample 時，靠這個計時器發現睡眠（recorder-fixes C-4.1.9）
+        releaseHeldAudio(expiredAt: hostSeconds())      // 醒後只來幾個聲音就停了（C-4.1.21）
         let t = final ? now() : now() - 0.3
         let feed = detectorFeed(paused: gate.paused, micMuted: micMuted)
         for p in sysPeak.close(upTo: t) {

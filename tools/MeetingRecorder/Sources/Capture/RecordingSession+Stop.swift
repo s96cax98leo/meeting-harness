@@ -9,6 +9,7 @@ extension RecordingSession {
     func drainWriters() {
         guard !writersDrained else { return }
         writersDrained = true
+        releaseHeldAudio()
         // 排程器的 stop：先 finish prev，再 finish／cancel 目前段。目前段照 R2 的實體檢查在停止點 E 處理：
         // 已失敗 → 記失敗；E 不晚於段起點或沒寫進任何 sample → 捨棄（cancelWriting 會刪掉檔），不當成失敗；否則收尾於 E。
         let e = stopPoint ?? .zero

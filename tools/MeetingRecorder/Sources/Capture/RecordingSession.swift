@@ -109,6 +109,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     var sleepClock = SleepClock()
     var sleepLedger = SleepLedger()
     var audioLag = AudioLagCorrector()
+    var audioHold = AudioHold<AudioArrival>()
     var audioResumeSince: [AudioSource: Double] = [:]   // 還沒寫「恢復」log 的路 → 醒來的時刻（host clock 秒）
     var audioShift: [AudioSource: Double] = [:]         // 各路上一個緩衝補正的秒數
     var audioRetimeFailed = false                       // 改時間戳失敗的 log 只寫一次
@@ -421,23 +422,27 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
             if type == .microphone, isMicMutedForMicQ(), let z = zeroedAudioSample(sb) { buf = z }
             let fmt = audioFormat(of: buf)
             let db = rmsDBFS(sampleBuffer: buf)
-            let end = audioEnd(buf, pts: pts, format: fmt)
-            let arrival = hostSeconds()
+            let a = AudioArrival(sample: buf, t: t, pts: pts, end: audioEnd(buf, pts: pts, format: fmt), format: fmt,
+                                 dbfs: db, arrival: hostSeconds())
             q.async { [self] in
                 guard stream === activeStream else { return }
                 noticeSleep()
-                // 睡醒後時間戳落後就補正；音量時段與寫檔用同一個補正後的時間
-                let (out, shift) = correctedAudio(src, buf, end: end, arrival: arrival)
-                let changed = onAudio(src, t: t + shift, format: fmt, dbfs: db)
-                guard pts.isValid else { return }
-                let start = shift == 0 ? pts : CMSampleBufferGetPresentationTimeStamp(out)
-                ingest(out, track: src == .system ? .system : .mic, start: start,
-                       end: shift == 0 ? end : audioEnd(out, pts: start, format: fmt),
-                       formatChangedOn: changed ? src : nil)
+                for ready in settledAudio(src, a) { writeAudio(src, ready.item, shift: ready.shift) }
             }
         @unknown default:
             break
         }
+    }
+
+    /// 睡醒後時間戳落後就補正再寫；音量時段與寫檔用同一個補正後的時間。先留著的聲音晚點也走這裡。
+    func writeAudio(_ src: AudioSource, _ a: AudioArrival, shift wanted: Double) {
+        let (out, shift) = correctedAudio(src, a, shift: wanted)
+        let changed = onAudio(src, t: a.t + shift, format: a.format, dbfs: a.dbfs)
+        guard a.pts.isValid else { return }
+        let start = shift == 0 ? a.pts : CMSampleBufferGetPresentationTimeStamp(out)
+        ingest(out, track: src == .system ? .system : .mic, start: start,
+               end: shift == 0 ? a.end : audioEnd(out, pts: start, format: a.format),
+               formatChangedOn: changed ? src : nil)
     }
 
     private func onScreen(t: Double, status st: FrameStatusKind?, ratio: Double?) {
@@ -633,6 +638,7 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     /// 1 秒後由 prevTimeout 收尾；r3-core 接線約定 1），偵測器停餵、記 pause 事件與狀態欄位。
     private func pauseRecording() {
         guard !gate.paused else { return }
+        releaseHeldAudio()      // 屬於暫停之前，要先寫，停止點 E 才算得到
         let c = scheduler.current
         let e: CMTime? = maxEnd.isValid ? maxEnd : c.flatMap { writers[$0]?.start }
         let prevBefore = scheduler.prev
