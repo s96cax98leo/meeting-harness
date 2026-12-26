@@ -1,0 +1,13 @@
+{
+  "schema": "derived-ledger",
+  "semantic": true,
+  "expect": "缺 run",
+  "data": {
+    "v": 1,
+    "op": "state",
+    "id": "dw-0123456789ab",
+    "to": "run_opened",
+    "by": "a",
+    "at": "2026-11-20T09:00:00Z"
+  }
+}

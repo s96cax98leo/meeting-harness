@@ -1,12 +1,13 @@
 {
   "$id": "methodology",
   "title": "開發規範 profile：SDLC 各段的做法與專案慣例。模版只管工作流程，做法由這份 profile 決定",
-  "description": "init.py 把選定的 profile（scaffold/.claude/teams/methodologies/<名稱>.json）加上使用者回答的慣例，合併成目標專案的 .claude/teams/methodology.json；build.py 把它內嵌進 sdlc-*.js。改了 profile 要重跑 build.py。",
+  "description": "awf init 把選定的 profile（模版的 methodologies/<名稱>.json）加上使用者回答的慣例，合併成目標專案的 .claude/teams/methodology.json；awf build 把它內嵌進 sdlc-*.js。改了 profile 要重跑 awf build。",
   "type": "object",
   "required": ["name", "description", "stages", "requirements", "conventions"],
   "properties": {
     "name": {"type": "string", "minLength": 1, "description": "profile 名稱，例如 default、lightweight"},
     "description": {"type": "string", "minLength": 1},
+    "extends": {"type": ["string", "array"], "minLength": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1}, "description": "選填，繼承：內建 profile 的名字（模版的 methodologies/<名>.json，例如 default、lightweight），或專案內 .claude/teams/ 底下的 .json 相對路徑；由左到右疊上，最後疊上這份檔自己的內容（後面的覆寫前面的）。物件逐鍵深度合併，純量與陣列整個取代，值寫 null＝拿掉繼承來的鍵；name 與 extends 本身不繼承。被繼承的檔也可以有 extends（最多 4 層、不能循環）。各指令讀到的都是合併後的結果，見 docs/自訂與擴充.md〈profile 繼承〉"},
     "stages": {
       "type": "object",
       "description": "SDLC 各段的做法；guidance 會原文放進該段的派工單",
@@ -18,7 +19,8 @@
           "properties": {
             "artifacts": {"type": "array", "items": {"type": "string"}, "description": "這一段的產出文件（檔名，放在 specs/<epic>/）"},
             "template": {"type": "string", "description": "沒有專案範本時的格式說明"},
-            "guidance": {"type": "string"}
+            "guidance": {"type": "string"},
+            "required_sections": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "intent.md 一定要有的節（標題要含節名、節下要有內容）；省略＝目標、範圍、不做的事、驗收條件。awf save-run stage plan 會檢查"}
           }
         },
         "design": {
@@ -27,7 +29,22 @@
           "properties": {
             "artifacts": {"type": "array", "items": {"type": "string"}},
             "requirement_style": {"type": "string", "minLength": 1, "description": "需求／驗收條件的寫法"},
-            "guidance": {"type": "string"}
+            "criteria_id_pattern": {"type": "string", "minLength": 1, "maxLength": 200, "description": "選填：驗收條件編號的樣式（Python re 的寫法；整個符合的字串就是編號，不能符合空字串）。拆工檢查用它對照 spec 與子任務；沒寫用內建的「AC-…」。編不過會報錯，不會當成沒設定"},
+            "guidance": {"type": "string"},
+            "system_design": {
+              "type": ["object", "null"],
+              "description": "選填：SA／SD 的方法（預設 profile 依 System Design Primer）。有設時 sdlc-design 照它寫設計，並多派一個 skeptic 用 system-design lens 檢查；null 或不寫＝不套用",
+              "required": ["source", "steps", "feature_scope", "system_scope"],
+              "additionalProperties": false,
+              "properties": {
+                "source": {"type": "string", "minLength": 1, "description": "方法出處（網址與授權）"},
+                "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "設計步驟，依序寫進設計文件"},
+                "feature_scope": {"type": "string", "minLength": 1, "description": "功能層 SD：每個需求都要做到哪裡"},
+                "system_scope": {"type": "string", "minLength": 1, "description": "系統層 SD：什麼情況算有系統面、要做到哪裡"},
+                "topics": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "擴展與取捨要逐項檢查的主題"},
+                "document": {"type": "string", "description": "寫在哪份文件、哪一節"}
+              }
+            }
           }
         },
         "build": {
@@ -36,6 +53,8 @@
           "properties": {
             "test_first": {"type": "boolean", "description": "true：先由 dev-acceptance-tester 寫會失敗的測試、合進整合分支後才實作；false：先實作，再補驗證測試"},
             "unit_tests": {"type": "string", "description": "實作者寫單元測試的方式"},
+            "affected_tests_only": {"type": "boolean", "description": "選填，預設 false。true：修正迴圈（子任務被退回重做的那幾次）的派工單多一句「先用 awf kg impact --diff <base> 算受影響的測試、只跑那些」，省掉每輪全跑的時間；test 段的閘門照舊全跑。需要知識圖（awf kg）"},
+            "red_baseline": {"type": "boolean", "description": "選填，預設 false。true：sdlc-build 每層開工前派 integrator 跑一次 verify 取整合分支已紅的測試（以測試名稱為單位），該層派工單列出基線、要求「不新增紅」，基線以外的紅照擋；取不到基線時照舊要求全綠。只影響 build 內子任務的完成門檻，test 段與 merge-gate 仍要求全綠；沒有基線時派工單逐字不變"},
             "guidance": {"type": "string"}
           }
         },
@@ -44,7 +63,25 @@
           "required": ["verification", "guidance"],
           "properties": {
             "verification": {"type": "string", "minLength": 1, "description": "怎麼驗證需求（逐條驗收、手動清單、指令…）"},
-            "guidance": {"type": "string"}
+            "guidance": {"type": "string"},
+            "design_review": {
+              "type": "object",
+              "description": "選填：設計審查（dev-design-reviewer）的做法。派工單有寫的以派工單為準；沒寫＝照 agent 檔的預設",
+              "properties": {
+                "standard": {"type": "string", "minLength": 1, "maxLength": 80, "description": "無障礙標準，預設 WCAG 2.1 AA"},
+                "guidance": {"type": "string", "maxLength": 2000, "description": "補充做法（階段、驗收寬度、要看的重點…）"}
+              },
+              "additionalProperties": false
+            },
+            "security_review": {
+              "type": "object",
+              "description": "選填：安全審查（dev-security-reviewer）的做法。派工單有寫的以派工單為準；沒寫＝照 agent 檔的預設",
+              "properties": {
+                "guidance": {"type": "string", "maxLength": 2000, "description": "補充做法（要查的種類、步驟、不用回報的類別…）"},
+                "docs_dir": {"type": "string", "minLength": 1, "maxLength": 200, "description": "threat model 與安全文件的目錄（相對目標 repo，不能是絕對路徑或含 ..；審查者只讀），預設 docs/security"}
+              },
+              "additionalProperties": false
+            }
           }
         },
         "deliver": {
@@ -52,6 +89,7 @@
           "required": ["guidance"],
           "properties": {
             "review_axes": {"type": "array", "items": {"type": "string"}, "description": "審查重點補充（四軸固定，這裡補專案特有的）"},
+            "record_sections": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\s`]([^\\r\\n`]*[^\\s`])?$"}, "description": "選填：執行紀錄.md 要有哪些節（不能重複；沒寫用：產出、驗證、跟計畫不同的地方、刻意沒做的事、未能確認、衍生工作）。sdlc-deliver 與 event-brief 的 writer 照它寫"},
             "guidance": {"type": "string"}
           }
         },
@@ -70,12 +108,518 @@
       "properties": {
         "split_threshold": {"type": "integer", "minimum": 2, "description": "預估子任務數超過這個值（或有多個可獨立交付的區塊）就拆成子計劃；預設 8"},
         "max_sub_plans": {"type": "integer", "minimum": 2, "description": "子計劃數上限（同時也是平行規劃與分片驗證的 agent 數上限）；預設 4"},
-        "shard_verification": {"type": "boolean", "description": "有子計劃時，驗證是否每個子計劃派一個 dev-verifier 平行跑；預設 true"}
+        "shard_verification": {"type": "boolean", "description": "有子計劃時，驗證是否每個子計劃派一個 dev-verifier 平行跑；預設 true"},
+        "wave_pause": {"type": "boolean", "description": "子任務有分波（subtasks[].wave）時，sdlc-build 每做完一波是否停下交人確認再做下一波；預設 false（一路做完）"},
+        "max_parallel_tasks": {"type": "integer", "minimum": 1, "maximum": 64, "description": "sdlc-build 同一層同時派出的實作與驗收測試 agent 上限（1–64）；省略＝不限（原本的行為）。修正組、後補驗收測試與整合不受限"}
+      }
+    },
+    "models": {
+      "type": "object",
+      "description": "選填：模型分級。AI（triage）建議各角色用哪個等級，工具守下限、只會往上調。省略或 mode=inherit 時全部沿用主對話模型",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"type": "string", "enum": ["auto", "fixed", "inherit"], "description": "auto＝採 AI 建議（不低於下限）；fixed＝只用 defaults；inherit＝不指定模型"},
+        "tiers": {
+          "type": "object",
+          "description": "各等級對應的模型別名（haiku、sonnet、opus 或完整模型 ID）；寫 inherit 表示沿用主對話模型",
+          "additionalProperties": false,
+          "properties": {"light": {"type": "string", "minLength": 1}, "standard": {"type": "string", "minLength": 1}, "strong": {"type": "string", "minLength": 1}}
+        },
+        "defaults": {"type": "object", "description": "各角色的預設等級；鍵是角色名、「角色@段」或 *（其他全部）", "additionalProperties": {"type": "string", "enum": ["light", "standard", "strong"]}},
+        "floors": {"type": "object", "description": "各角色的最低等級（鍵同 defaults）；只能比內建下限更高，內建的閘門角色下限蓋不掉", "additionalProperties": {"type": "string", "enum": ["light", "standard", "strong"]}}
+      }
+    },
+    "limits": {
+      "type": "object",
+      "description": "選填：讀取與擴散的上限。要不要啟用、門檻多少由使用者決定：mode 寫 enforce 或 warn 才啟用讀取上限，沒寫 mode 或省略整段都不限制讀取",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"type": "string", "enum": ["enforce", "warn", "off"], "description": "enforce＝擋；warn＝只記錄本來會擋的（先觀察用）；off 或不寫＝不啟用"},
+        "whole_file_lines": {"type": "integer", "minimum": 0, "description": "一次 Read 最多讀幾行；超過要帶 offset／limit 分段讀。0＝不限"},
+        "read_budget": {
+          "type": "object",
+          "description": "每個 agent 一次派工累計可讀的位元組數",
+          "additionalProperties": false,
+          "properties": {
+            "default": {"type": "integer", "minimum": 0, "description": "沒有另外設定的角色；0＝不限"},
+            "roles": {"type": "object", "description": "各角色的額度（鍵是不帶命名空間的角色名）；0＝該角色不限", "additionalProperties": {"type": "integer", "minimum": 0}}
+          }
+        },
+        "turns": {
+          "type": "object",
+          "description": "選填：輪數預算（每個模版角色的 agent 經過守門 hook 的工具呼叫次數）。和上面的讀取上限各自獨立：沒寫這一段＝warn、門檻 50。到門檻時提醒 agent 寫執行紀錄並交件，之後每 10 次再提醒；enforce 超過門檻的 1.5 倍後只放行讀寫執行紀錄檔與交件。輔助功能，任何失敗都放行、閘門不看",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"type": "string", "enum": ["warn", "enforce", "off"], "description": "warn＝只提醒（預設）；enforce＝超過門檻的 1.5 倍後擋；off＝不數"},
+            "default": {"type": "integer", "minimum": 10, "maximum": 500, "description": "沒有另外設定的角色的門檻（10–500；沒寫或不在範圍內用 50）"},
+            "roles": {"type": "object", "description": "各角色的門檻（鍵是不帶命名空間的角色名；10–500，不在範圍內的那一項用 default）", "additionalProperties": {"type": "integer", "minimum": 10, "maximum": 500}}
+          }
+        },
+        "max_agents": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "一支 workflow 一次執行最多派幾個 agent（1–1000；沒寫或不在範圍內用 40）；design、build、test 會依子計劃數與子任務數另加額度。到上限就停下交人，不靜默截斷"},
+        "run_brief": {
+          "type": "object",
+          "description": "選填：長輸出濃縮（awf run-brief）的大小。沒寫或不合範圍的那一項用預設；完整輸出一律在 log 檔",
+          "additionalProperties": false,
+          "properties": {
+            "max_fails": {"type": "integer", "minimum": 1, "maximum": 200, "description": "失敗的測試最多列幾則（沒寫用 20）"},
+            "tail": {"type": "integer", "minimum": 5, "maximum": 500, "description": "認得測試框架時結尾留幾行（沒寫用 20）；--tail 有給以它為準"},
+            "unknown_tail": {"type": "integer", "minimum": 5, "maximum": 500, "description": "認不得框架時結尾留幾行（沒寫用 40）"}
+          }
+        },
+        "display": {
+          "type": "object",
+          "description": "選填：閘門重點（awf next 回的 highlights）列多少。只是顯示用的截斷，完整內容在各段存下來的結果裡；沒寫或不合範圍用預設",
+          "additionalProperties": false,
+          "properties": {
+            "agents": {"type": "integer", "minimum": 1, "maximum": 200, "description": "最多列幾個 agent 的摘要（沒寫用 40）"},
+            "questions": {"type": "integer", "minimum": 1, "maximum": 200, "description": "未決問題與暫定做法各最多列幾則（沒寫用 30）"}
+          }
+        },
+        "rounds": {
+          "type": "object",
+          "description": "選填：重做與修正的輪數上限。跑滿仍然停下交人（這點固定）；調大會多派 agent，仍受 max_agents 限制",
+          "additionalProperties": false,
+          "properties": {
+            "build_retry": {"type": "integer", "minimum": 0, "maximum": 5, "description": "build 段子任務回 blocked 時最多重做幾次（沒寫用 2；0＝不重做）"},
+            "test_fix": {"type": "integer", "minimum": 0, "maximum": 5, "description": "test 段驗證沒過時最多修正幾輪（沒寫用 2；0＝不自動修正，直接交人）"}
+          }
+        },
+        "dispatch": {
+          "type": "object",
+          "description": "選填：寫在派工單上的查詢量（只是用量指示，不是閘門）",
+          "additionalProperties": false,
+          "properties": {
+            "triage_queries": {"type": "integer", "minimum": 1, "maximum": 40, "description": "sdlc-plan 的需求分類（triage）最多做幾次查詢（沒寫用 8）"}
+          }
+        },
+        "research": {
+          "type": "object",
+          "description": "選填：sdlc-plan 兩段式調研寫在派工單上的上限（只是用量指示，不是閘門；大 repo 可以調大，小 repo 可以調小）。工具已經給了種子時，定位的輪數、查詢數、停手次數各減半（無條件進位）",
+          "additionalProperties": false,
+          "properties": {
+            "locate_rounds": {"type": "integer", "minimum": 1, "maximum": 20, "description": "定位最多幾輪工具呼叫（沒寫用 6）"},
+            "locate_queries": {"type": "integer", "minimum": 1, "maximum": 40, "description": "定位最多幾次查詢（沒寫用 12）"},
+            "max_segments": {"type": "integer", "minimum": 3, "maximum": 16, "description": "一個角度最多回報幾段（沒寫用 12；16 是 locations 信封的上限）"},
+            "segment_lines": {"type": "integer", "minimum": 20, "maximum": 400, "description": "每段最多幾行（沒寫用 120）"},
+            "context_lines": {"type": "integer", "minimum": 1, "maximum": 100, "description": "定位時要確認內容，只讀命中處前後各幾行（沒寫用 20）"},
+            "stall": {"type": "integer", "minimum": 1, "maximum": 10, "description": "連續幾次查詢沒有新發現就停（沒寫用 3；定位與分析共用）"},
+            "analysis_rounds": {"type": "integer", "minimum": 3, "maximum": 50, "description": "分析最多幾輪工具呼叫（沒寫用 15）"},
+            "extra_segments": {"type": "integer", "minimum": 0, "maximum": 12, "description": "分析時行段不夠，最多再補幾段（沒寫用 4；行段是工具或知識圖直接給的時候是 1.5 倍）"}
+          }
+        },
+        "event": {
+          "type": "object",
+          "description": "選填：事件 workflow（event.js）一個事件類型的上限。超過仍然拒絕執行（這點固定）；調大會多派 agent，仍受 max_agents 限制",
+          "additionalProperties": false,
+          "properties": {
+            "max_angles": {"type": "integer", "minimum": 1, "maximum": 16, "description": "gather.angles 最多幾個（沒寫用 8）"},
+            "max_steps": {"type": "integer", "minimum": 0, "maximum": 6, "description": "before、after 各最多幾步（沒寫用 3）"}
+          }
+        },
+        "envelope": {
+          "type": "object",
+          "description": "選填：派工單要求的信封長度。只能調小：信封 schema 的上限（summary 400 字、evidence 12 則）不變，調大等於放寬交件驗證，不接受。調小的部分只寫在派工單上，工具仍照 schema 的上限驗",
+          "additionalProperties": false,
+          "properties": {
+            "summary_chars": {"type": "integer", "minimum": 100, "maximum": 400, "description": "summary 最多幾個字（沒寫用 400）"},
+            "evidence_items": {"type": "integer", "minimum": 3, "maximum": 12, "description": "evidence 最多幾則（沒寫用 12）"}
+          }
+        }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "description": "選填：知識庫（awf kb）要索引哪些文件。省略時用預設來源",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "相對專案根目錄的 glob"},
+        "exclude": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "dir": {"type": "string", "minLength": 1, "description": "索引與檢視（INDEX.md、cards/、hot.md）放哪；預設 _tpm/kb"},
+        "code_tools": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}$"}, "description": "選填：派工單請 agent 優先用哪些程式碼查詢工具（寫工具的名字，不能重複；沒寫用 graft、codegraph；空陣列＝不提）。只是派工單上的一句提示"},
+        "repos": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "選填：知識圖（awf kg）另外要收的別的 repo（唯讀）。只收 sources 列的檔，不收機敏檔；節點 id 帶「<id>:」前綴",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "path", "sources"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "這個 repo 在圖裡的名字（節點 id 的前綴）"},
+              "path": {"type": "string", "minLength": 1, "description": "repo 的目錄：相對專案根目錄，或絕對路徑（可以在工作區以外）"},
+              "sources": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "相對那個 repo 的 glob；只收這些"}
+            }
+          }
+        },
+        "spec_root": {"type": "string", "minLength": 1, "description": "選填：知識圖讀規格（OpenSpec 目錄）的位置，相對專案根目錄；預設 openspec"},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "選填：awf kg build 的逾時秒數；預設 60"},
+        "extensions": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "pattern": "^\\.[a-z0-9][a-z0-9.+_-]{0,15}$"}, "description": "選填：知識庫與知識圖收哪些副檔名的文件（小寫、帶點）。沒寫用 .md、.markdown、.txt；寫了就是整份清單（要保留預設的也要列出來）。sources 的 glob 要對得到這些檔才會收；機敏檔一律不收。不合規定時用預設並警告"},
+        "pack": {
+          "type": "object",
+          "description": "選填：資料包（awf pack）的大小。沒寫或不合範圍的那一項用預設；只影響 pack.md 的長度，閘門不讀",
+          "additionalProperties": false,
+          "properties": {
+            "top": {"type": "integer", "minimum": 1, "maximum": 50, "description": "知識庫取幾筆（沒寫用 12）"},
+            "budget": {"type": "integer", "minimum": 200, "maximum": 20000, "description": "知識庫節錄的字數預算（沒寫用 3000）"},
+            "decisions": {"type": "integer", "minimum": 0, "maximum": 50, "description": "〈既有決定〉最多帶幾筆（沒寫用 12；0＝不帶）"},
+            "requirement_lines": {"type": "integer", "minimum": 20, "maximum": 2000, "description": "需求是檔案時貼前幾行（沒寫用 200）"},
+            "headings": {"type": "integer", "minimum": 1, "maximum": 200, "description": "子任務資料包裡每份限制文件最多列幾個標題（沒寫用 40）"}
+          }
+        },
+        "locate": {
+          "type": "object",
+          "description": "選填：工具先定位（awf locate）的門檻。沒寫或不合範圍的那一項用預設；只決定要不要多派定位 agent，閘門不讀",
+          "additionalProperties": false,
+          "properties": {
+            "max_segments": {"type": "integer", "minimum": 1, "maximum": 40, "description": "每個角度最多幾段（沒寫用 12）"},
+            "segment_lines": {"type": "integer", "minimum": 40, "maximum": 400, "description": "相鄰的行段合併後最多幾行（沒寫用 120）"},
+            "min_segments": {"type": "integer", "minimum": 3, "maximum": 12, "description": "少於幾段算不夠、照派定位 agent（沒寫用 3；只能調高，3 段是範本與知識圖共用的下限）"},
+            "min_coverage": {"type": "number", "minimum": 0.05, "maximum": 1, "description": "行段涵蓋的查詢詞比例低於這個算不夠（沒寫用 0.3）"},
+            "max_files": {"type": "integer", "minimum": 100, "maximum": 20000, "description": "最多看幾個檔，超過算沒看完、結果不算夠（沒寫用 4000）"},
+            "prune": {"type": "array", "maxItems": 32, "items": {"type": "string", "pattern": "^[^/\\\\*?]{1,64}$"}, "description": "另外不看的目錄名（單一層的名字，不是路徑）。內建的 .git、node_modules、dist、build、target 等永遠不看，這裡只能加"}
+          }
+        },
+        "auto": {
+          "type": "object",
+          "description": "選填：自動接點（流程自己呼叫知識圖與規格層，不用人記指令）。每一項失敗都只警告、不擋流程；閘門不讀它們的輸出。沒有知識圖（<dir>/graph.db）時，除了 update 明確開啟以外全部不做",
+          "additionalProperties": false,
+          "properties": {
+            "update": {"type": "boolean", "description": "awf next 每段開跑前更新知識圖。沒寫＝圖已經存在才更新（不會自動建第一份圖）；true＝沒有圖也建；false＝不更新"},
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "更新知識圖的時限（秒），預設 60。逾時只警告，這一段照常跑"},
+            "session": {"type": "boolean", "description": "SessionStart 時帶幾行摘要（進行中的 run、斷掉的連結數、最近三筆決策）。預設 true"},
+            "prompt": {"type": "boolean", "description": "UserPromptSubmit 時，訊息裡有需求 id、檔名或符號名就查知識圖、帶幾行位置。預設 false"},
+            "spec_apply": {"type": "boolean", "description": "需求來源是 openspec、merge 段確認合併後，awf next 多回一個「把變更併回現行規格」的動作（附試跑摘要，由人確認）。預設 true"},
+            "export": {"type": "boolean", "description": "結案或取消（awf save-run close／abandon）寫完結案摘要後重寫 vault。預設 true；沒有圖時不做"}
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "description": "選填：連結帳本與連結檢查。有這個物件，awf save-run 每段存檔時把宣告的連結記進 <runs_dir>/links.jsonl，並檢查每條驗收條件有沒有 spec 小節、檔案、測試、commit；沒寫＝都不做",
+      "additionalProperties": false,
+      "properties": {
+        "enforce": {"type": "boolean", "description": "true＝連結不齊就不能政策核准；false（預設）＝只列警告"}
+      }
+    },
+    "progress": {
+      "type": "object",
+      "description": "選填：進度監看（awf watch）。不設就只寫 <run_dir>/progress.jsonl，不呼叫任何外部指令",
+      "additionalProperties": false,
+      "properties": {
+        "watch": {
+          "type": "object",
+          "description": "選填：watcher 的節奏。沒寫或不合範圍的那一項用預設；interval、stall_seconds 是命令列旗標沒給時的預設，旗標有給以旗標為準",
+          "additionalProperties": false,
+          "properties": {
+            "interval": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "每隔幾秒看一次（沒寫用 5）"},
+            "stall_seconds": {"type": "integer", "minimum": 0, "maximum": 86400, "description": "workflow 還沒結束、超過幾秒沒有動靜就記 workflow_stalled（沒寫用 900；0＝不記）"},
+            "progress_step": {"type": "integer", "minimum": 1000, "maximum": 10000000, "description": "同一個 agent 每多用多少 token 記一筆 agent_progress（沒寫用 50000）"}
+          }
+        },
+        "notify": {
+          "type": "object",
+          "description": "選填：每個事件呼叫一次的外部指令（例如送到聊天室）。事件以 JSON 從 stdin 給，只含狀態與數字的白名單欄位；內容像機敏值就不送。指令失敗只警告",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": {"description": "指令：字串或參數陣列（不經 shell）", "type": ["string", "array"], "minLength": 1, "minItems": 1, "items": {"type": "string", "minLength": 1}},
+            "events": {"type": "array", "description": "只送這些事件類型；省略＝全部", "items": {"enum": ["run_state", "stage_started", "stage_saved", "waiting_gate", "stage_approved", "record_written", "agent_started", "agent_progress", "workflow_finished", "workflow_stalled", "watch_note"]}}
+          }
+        }
+      }
+    },
+    "constraints_format": {
+      "type": "object",
+      "description": "選填：限制對照的用語。輸出語言不是中文時，讓 awf save-run 認得 agent 寫的判定詞。內建的「符合／偏離／不適用」永遠認得（只會多認）；設定的詞不能把內建的詞改成別的意思",
+      "additionalProperties": false,
+      "properties": {
+        "heading": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^|`\\n]+$", "description": "對照表那一節的名字（沒寫用「限制對照」）；只用在訊息裡，工具認的是表格列不是節名"},
+        "verdicts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ok": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^|`\\n]+$", "description": "另外也算「符合」的詞"},
+            "deviation": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^|`\\n]+$", "description": "另外也算「偏離」的詞（有偏離就不能政策核准）"},
+            "na": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^|`\\n]+$", "description": "另外也算「不適用」的詞"}
+          }
+        }
+      }
+    },
+    "diff_classes_extra": {
+      "type": "object",
+      "description": "選填：專案另外加的路徑分類（awf publish 與 awf merge-gate 的 diff 反查用）。只能加嚴：把更多路徑算成 migration、manifest、agent_config 或 code；不能把路徑歸成 doc 或 test。樣式是 Python re 的寫法、不分大小寫，比對相對 repo 根的路徑",
+      "additionalProperties": false,
+      "properties": {
+        "migration": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 300}, "description": "也算資料庫 migration 的路徑（需要 design 段與回滾計畫；merge-gate 交給人）"},
+        "manifest": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 300}, "description": "也算依賴宣告或鎖檔的路徑（需要安全審查；merge-gate 交給人）"},
+        "agent_config": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 300}, "description": "也算 agent 或 CI 設定的路徑（需要安全審查；merge-gate 交給人）"},
+        "code": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 300}, "description": "也算產品程式的路徑（原本算文件或測試的，兩邊的要求都要滿足；merge-gate 不再當成低風險）"}
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "選填：自己加的段（自訂段）。只能加段：內建七段不能拿掉、改名或調換；自訂段一定在 plan 之後、merge 之前，做完等人核准（用步驟宣告的段可以寫 gate: policy 先試政策核准）。recipe 在自己的 stages 點名（或 modifier 的 add_stages 加進來）才會跑。沒寫＝流程和原本逐字相同。用法見 docs/自訂與擴充.md〈自訂段〉",
+      "properties": {
+        "stages": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "自訂段（最多 8 個）。同一個 after 有多個時依這裡的順序",
+          "items": {
+            "type": "object",
+            "required": ["id", "after", "run"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "段名（run.json 的鍵、run 目錄底下的子目錄名）。不能和內建的段、事件類型、保留名同名，彼此不重複"},
+              "after": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "接在哪一段後面：內建的段（merge 除外），或另一個自訂段。不能循環"},
+              "run": {"type": "string", "enum": ["script", "steps"], "description": "怎麼跑：script（自訂腳本，script 必填）或 steps（用資料宣告步驟，steps 必填）。兩種只能選一種"},
+              "script": {"type": "string", "maxLength": 200, "pattern": "^\\.claude/flows/[^\\\\]+\\.js$", "description": "腳本：專案內的相對路徑，一定在 .claude/flows/ 底下、副檔名 .js、不能含 ..。寫法和 awf next --script 的自訂腳本一樣。run 是 script 時必填"},
+              "steps": {"type": "array", "minItems": 1, "maxItems": 12, "description": "用資料宣告的步驟（最多 12 步），照順序做。每種步驟能寫哪些欄位、上限與角色的規則見 docs/自訂與擴充.md〈自訂段〉的步驟表", "items": {"type": "object", "required": ["id", "kind"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "步驟的 id（派工 label 與執行紀錄檔名的開頭）。不重複、不能是 until"}, "kind": {"enum": ["fanout", "challenge", "write", "loop", "check"], "description": "步驟種類：fanout（多個角度平行、各交 findings）、challenge（反駁前面的發現）、write（tpm-writer 寫文件）、loop（重複裡面的步驟直到 until 的指令通過）、check（確定性指令，存檔時由工具執行）"}, "heading": {"type": "string", "minLength": 1, "maxLength": 200, "description": "派工單標題；fanout 可用 {key}"}, "angles": {"type": "array", "minItems": 1, "maxItems": 8, "description": "fanout：角度清單（最多 8 個）", "items": {"type": "object", "required": ["key", "ask"], "additionalProperties": {"type": "string"}, "properties": {"key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "角度代號（發現 id 的前綴）"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "這個角度要找什麼；{參數名}、{參數名|預設} 會換成 args 的值"}}}}, "body": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "fanout：派工單內容，可用 {ask}、{key}、角度的其他欄位與參數名；預設就是角度的 ask"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "challenge、write：派工單內容；{參數名}、{參數名|預設} 會換成 args 的值"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}, "data": {"type": "array", "maxItems": 8, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源（只能指前面的步驟）：fanout 寫 <id>（全部發現）；challenge 寫 <id>.kept（沒被推翻的）或 <id>.doubted（被推翻或沒被驗證的）；loop 寫 <id>.until（最後一輪的判定）"}}}}, "batch": {"type": "integer", "minimum": 1, "maximum": 50, "description": "challenge：每批幾則（沒寫＝全部一批；最多 8 批，超過停下交人）"}, "optional": {"type": "boolean", "description": "challenge：true＝沒有東西可以反駁時跳過；沒寫＝停下交人"}, "from": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "challenge：反駁哪幾個 fanout 步驟的發現（沒寫＝宣告在它前面的全部）"}, "owner_check": {"type": "boolean", "description": "write：true＝writer 要交出給決策者版並回報 awf check-rules 通過，否則停下交人"}, "max_rounds": {"type": "integer", "minimum": 1, "maximum": 5, "description": "loop：最多幾輪（必填，上限 5）。跑滿還沒通過就停下交人"}, "until": {"type": "object", "required": ["command"], "additionalProperties": false, "description": "loop：結束條件。每輪做完由唯讀角色在目標 repo 根目錄執行並回報 exit code（0＝通過）；存檔時工具再跑一次核對", "properties": {"command": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "指令（一行）。原樣執行，不代入任何參數"}, "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "逾時秒數，預設 300"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}}}, "steps": {"type": "array", "minItems": 1, "maxItems": 4, "description": "loop：每一輪依序做的步驟（最多 4 步；不能再放 loop 或 check）", "items": {"type": "object", "required": ["id", "kind"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "步驟的 id（派工 label 與執行紀錄檔名的開頭）。不重複、不能是 until"}, "kind": {"enum": ["fanout", "challenge", "write"], "description": "步驟種類：fanout（多個角度平行、各交 findings）、challenge（反駁前面的發現）、write（tpm-writer 寫文件）"}, "heading": {"type": "string", "minLength": 1, "maxLength": 200, "description": "派工單標題；fanout 可用 {key}"}, "angles": {"type": "array", "minItems": 1, "maxItems": 8, "description": "fanout：角度清單（最多 8 個）", "items": {"type": "object", "required": ["key", "ask"], "additionalProperties": {"type": "string"}, "properties": {"key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "角度代號（發現 id 的前綴）"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "這個角度要找什麼；{參數名}、{參數名|預設} 會換成 args 的值"}}}}, "body": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "fanout：派工單內容，可用 {ask}、{key}、角度的其他欄位與參數名；預設就是角度的 ask"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "challenge、write：派工單內容；{參數名}、{參數名|預設} 會換成 args 的值"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}, "data": {"type": "array", "maxItems": 8, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源（只能指前面的步驟）：fanout 寫 <id>（全部發現）；challenge 寫 <id>.kept（沒被推翻的）或 <id>.doubted（被推翻或沒被驗證的）；loop 寫 <id>.until（最後一輪的判定）"}}}}, "batch": {"type": "integer", "minimum": 1, "maximum": 50, "description": "challenge：每批幾則（沒寫＝全部一批；最多 8 批，超過停下交人）"}, "optional": {"type": "boolean", "description": "challenge：true＝沒有東西可以反駁時跳過；沒寫＝停下交人"}, "from": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "challenge：反駁哪幾個 fanout 步驟的發現（沒寫＝宣告在它前面的全部）"}, "owner_check": {"type": "boolean", "description": "write：true＝writer 要交出給決策者版並回報 awf check-rules 通過，否則停下交人"}}}}, "command": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "check：指令（一行）。原樣執行，不代入任何參數；workflow 不執行，存檔時由工具在目標 repo 根目錄執行（exit 0＝通過）"}, "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "check：逾時秒數，預設 300"}}}},
+              "context": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "run 是 steps 時可以寫：每張派工單開頭的背景；{參數名} 會換成 args 的值"},
+              "gate": {"type": "string", "enum": ["human", "policy"], "description": "閘門。human（沒寫也是）：做完停下等人核准。policy（只有 run 是 steps 能寫）：做完先試政策核准（每一步都有交件、沒有停下、check 與 until 的指令由工具重跑通過、不是覆寫檔或手動給的結果），沒過就交人。沒核准不能進下一段"},
+              "approver": {"type": "string", "minLength": 1, "maxLength": 40, "description": "誰核准（只記錄與顯示在閘門提示與狀態，不做身分驗證）"},
+              "artifacts": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 80}, "description": "這一段做完要有的檔名（放在 <run 目錄>/<段>/ 底下）。存檔時缺檔列成缺件"}
+            }
+          }
+        },
+        "labels": {
+          "type": "object",
+          "description": "給人看的段名（鍵是內建的段或自訂段的 id）。只影響顯示（閘門提示、狀態、交付文件的核准紀錄表），不影響檔名、id 與任何判定",
+          "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 20}
+        }
+      }
+    },
+    "decisions": {
+      "type": "object",
+      "description": "選填：blocking 的問題怎麼處理。沒寫＝每一題都等人答",
+      "additionalProperties": false,
+      "properties": {
+        "auto_accept": {"enum": ["off", "recommended"], "description": "off＝預設。recommended＝一段停在 needs_decision、而且每一題 blocking 的問題都有建議、risk 都標成 low 時，awf next 先照建議記答覆並往下走，這些題目在下一個要人出面的動作一次列出、可以逐段推翻；人確認之前不能政策核准、不能推送與合併。plan 段、自訂段、帶 security／migration／public_api 的 recipe、沒標 risk 或標成 high 的問題一律照舊交人"},
+        "auto_accept_max": {"type": "integer", "minimum": 1, "maximum": 20, "description": "同一段最多照建議先答幾題（預設 5）；超過就整段交人"},
+        "autopilot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "description": "選填，預設關閉：自動駕駛。開啟後主 session 在授權的閘門以 --by autopilot 代決（awf next 先自動試），稽核紀錄記成 autopilot 與授權人、不用人名。代決的條件和政策核准同一套（policy_violations、限制文件、拆工、規格與連結檢查），另外 security／migration／public_api 的 recipe、自訂段、照建議先做還沒確認的項目一律交人並標 notify。推送（awf publish）不接受代決的核准",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "authorized_by": {"type": "string", "minLength": 1, "maxLength": 80, "description": "授權自動駕駛的人（記進每一筆代決的核准）；enabled 為 true 時必填"},
+            "stages": {"type": "array", "items": {"enum": ["plan", "design", "test", "deliver", "merge"]}, "description": "可以代決的閘門；沒寫＝design、test、deliver、merge（plan 要明寫才包含）。merge＝本機合併的 --confirm-merge"},
+            "per_run": {"type": "boolean", "description": "1.2.4，預設 false：true＝每個 run 在 plan 核准時決定要不要自動駕駛（awf approve … plan --by <人> --autopilot），沒開的 run 照常交人。stages 含 plan 時，代決 plan 另外要需求來源是檔案、intent 的〈需求對照〉逐字對得回原文、沒有 agent 先照預設做的假設"}
+          }
+        }
+      }
+    },
+    "queue": {"type": "object", "additionalProperties": false, "description": "合併佇列（選填，預設不啟用，內建 profile 不寫）。global_paths：全域影響路徑（glob，相對於目標 repo；絕對路徑、含 ..、反斜線、匹配一切的樣式、空陣列一律無效），只是 awf queue 的提示，不改任何閘門；方向和 evidence.unaffected_paths 相反，不共用。single_ready_merge：只認 true；開啟後 awf next 往 merge 走與 awf publish 拒絕第二條（不擋 deliver 核准）", "properties": {"global_paths": {"type": "array", "items": {"type": "string", "minLength": 1}}, "single_ready_merge": {"type": "boolean"}}},
+    "evidence": {"type": "object", "additionalProperties": false, "description": "驗收證據沿用（選填，預設不放寬）。unaffected_paths：不影響驗收的路徑（glob，相對於目標 repo；絕對路徑、含 ..、反斜線、匹配一切的樣式一律無效，整個欄位當沒宣告）；標了 reuse_prior 的條目只有在上輪證據的樹與現在 HEAD 的樹差異全落在這些路徑時才算有效，否則 awf done 寫 not_verified。ci_tree_check：只認 true；開啟後 deliver 前、awf publish、awf merge-gate 核對 CI 測的樹等於要合併的樹（merge-gate 取不到或不符一律 hold）", "properties": {"unaffected_paths": {"type": "array", "items": {"type": "string", "minLength": 1}}, "ci_tree_check": {"type": "boolean"}}},
+    "gates": {
+      "type": "object",
+      "description": "選填：另外加的核准閘門。plan、design、test、deliver 本來就有、拿不掉；這裡只能再加",
+      "additionalProperties": false,
+      "properties": {
+        "extra": {"type": "array", "maxItems": 2, "items": {"enum": ["build", "sync"]}, "description": "這幾段做完也要等核准才往下走（沒寫＝不加）。存檔當下有列的段就標成有閘門；之後拿掉設定，已經標上的不會消失"}
+      }
+    },
+    "events": {"type": "object", "description": "選填：自訂事件類型（共用 event.js：多個角度平行處理 → skeptic 反駁 → writer 寫文件）。鍵是事件名；和內建類型（meeting、decision、demo-check、reqs-change、upstream）同名時整筆取代（寫 extends 就只覆寫有寫的欄位）。流程有兩種寫法、只能選一種：gather／challenge／write，或 steps。用法見 docs/事件處理.md", "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {"extends": {"enum": ["meeting", "decision", "demo-check", "reqs-change", "upstream"], "description": "以哪個內建類型的定義為底：只寫要改的欄位。物件逐鍵深度合併，其餘（含陣列）整個取代。沒寫時 context 必填，gather、challenge、write（或 steps）也必填"}, "steps": {"type": "array", "minItems": 1, "maxItems": 12, "description": "用資料宣告的步驟（最多 12 步），照順序做。每種步驟能寫哪些欄位、上限與角色的規則見 docs/自訂與擴充.md〈自訂段〉的步驟表", "items": {"type": "object", "required": ["id", "kind"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "步驟的 id（派工 label 與執行紀錄檔名的開頭）。不重複、不能是 until"}, "kind": {"enum": ["fanout", "challenge", "write", "loop", "check"], "description": "步驟種類：fanout（多個角度平行、各交 findings）、challenge（反駁前面的發現）、write（tpm-writer 寫文件）、loop（重複裡面的步驟直到 until 的指令通過）、check（確定性指令，存檔時由工具執行）"}, "heading": {"type": "string", "minLength": 1, "maxLength": 200, "description": "派工單標題；fanout 可用 {key}"}, "angles": {"type": "array", "minItems": 1, "maxItems": 8, "description": "fanout：角度清單（最多 8 個）", "items": {"type": "object", "required": ["key", "ask"], "additionalProperties": {"type": "string"}, "properties": {"key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "角度代號（發現 id 的前綴）"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "這個角度要找什麼；{參數名}、{參數名|預設} 會換成 args 的值"}}}}, "body": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "fanout：派工單內容，可用 {ask}、{key}、角度的其他欄位與參數名；預設就是角度的 ask"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "challenge、write：派工單內容；{參數名}、{參數名|預設} 會換成 args 的值"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}, "data": {"type": "array", "maxItems": 8, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源（只能指前面的步驟）：fanout 寫 <id>（全部發現）；challenge 寫 <id>.kept（沒被推翻的）或 <id>.doubted（被推翻或沒被驗證的）；loop 寫 <id>.until（最後一輪的判定）"}}}}, "batch": {"type": "integer", "minimum": 1, "maximum": 50, "description": "challenge：每批幾則（沒寫＝全部一批；最多 8 批，超過停下交人）"}, "optional": {"type": "boolean", "description": "challenge：true＝沒有東西可以反駁時跳過；沒寫＝停下交人"}, "from": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "challenge：反駁哪幾個 fanout 步驟的發現（沒寫＝宣告在它前面的全部）"}, "owner_check": {"type": "boolean", "description": "write：true＝writer 要交出給決策者版並回報 awf check-rules 通過，否則停下交人"}, "max_rounds": {"type": "integer", "minimum": 1, "maximum": 5, "description": "loop：最多幾輪（必填，上限 5）。跑滿還沒通過就停下交人"}, "until": {"type": "object", "required": ["command"], "additionalProperties": false, "description": "loop：結束條件。每輪做完由唯讀角色在目標 repo 根目錄執行並回報 exit code（0＝通過）；存檔時工具再跑一次核對", "properties": {"command": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "指令（一行）。原樣執行，不代入任何參數"}, "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "逾時秒數，預設 300"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}}}, "steps": {"type": "array", "minItems": 1, "maxItems": 4, "description": "loop：每一輪依序做的步驟（最多 4 步；不能再放 loop 或 check）", "items": {"type": "object", "required": ["id", "kind"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "步驟的 id（派工 label 與執行紀錄檔名的開頭）。不重複、不能是 until"}, "kind": {"enum": ["fanout", "challenge", "write"], "description": "步驟種類：fanout（多個角度平行、各交 findings）、challenge（反駁前面的發現）、write（tpm-writer 寫文件）"}, "heading": {"type": "string", "minLength": 1, "maxLength": 200, "description": "派工單標題；fanout 可用 {key}"}, "angles": {"type": "array", "minItems": 1, "maxItems": 8, "description": "fanout：角度清單（最多 8 個）", "items": {"type": "object", "required": ["key", "ask"], "additionalProperties": {"type": "string"}, "properties": {"key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "角度代號（發現 id 的前綴）"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "這個角度要找什麼；{參數名}、{參數名|預設} 會換成 args 的值"}}}}, "body": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "fanout：派工單內容，可用 {ask}、{key}、角度的其他欄位與參數名；預設就是角度的 ask"}, "ask": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "challenge、write：派工單內容；{參數名}、{參數名|預設} 會換成 args 的值"}, "role": {"type": "string", "minLength": 1, "maxLength": 129, "description": "換角色：tpm-researcher、tpm-skeptic、tpm-reviewer、dev-verifier、dev-design-reviewer、dev-security-reviewer 其中之一（不帶命名空間），或登記在 guard.config.json 的 extension_agents 的自己的 agent（完整的 agent_type）"}, "data": {"type": "array", "maxItems": 8, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源（只能指前面的步驟）：fanout 寫 <id>（全部發現）；challenge 寫 <id>.kept（沒被推翻的）或 <id>.doubted（被推翻或沒被驗證的）；loop 寫 <id>.until（最後一輪的判定）"}}}}, "batch": {"type": "integer", "minimum": 1, "maximum": 50, "description": "challenge：每批幾則（沒寫＝全部一批；最多 8 批，超過停下交人）"}, "optional": {"type": "boolean", "description": "challenge：true＝沒有東西可以反駁時跳過；沒寫＝停下交人"}, "from": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "challenge：反駁哪幾個 fanout 步驟的發現（沒寫＝宣告在它前面的全部）"}, "owner_check": {"type": "boolean", "description": "write：true＝writer 要交出給決策者版並回報 awf check-rules 通過，否則停下交人"}}}}, "command": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "check：指令（一行）。原樣執行，不代入任何參數；workflow 不執行，存檔時由工具在目標 repo 根目錄執行（exit 0＝通過）"}, "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "check：逾時秒數，預設 300"}}}}, "title": {"type": "string", "minLength": 1, "description": "這個事件類型做什麼（給人看）"}, "args": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "必要參數名；缺了 awf next 會回 need_input"}, "optional": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "選填參數名；文字裡用 {名稱|沒給時的字} 引用"}, "context": {"type": "string", "minLength": 1, "description": "每張派工單開頭的背景；{參數名} 會換成 args 的值，{run_dir} 是 run 目錄"}, "payload": {"enum": ["items", "findings"], "description": "各角度交 items（預設）還是 findings"}, "before": {"type": "array", "maxItems": 6, "items": {"type": "object", "required": ["name", "label", "ask"], "additionalProperties": false, "properties": {"name": {"type": "string", "minLength": 1, "description": "結果的名字（回傳的鍵，也可以給 data 的 from 引用）", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "label": {"type": "string", "minLength": 1, "description": "派工 label（執行紀錄檔名）", "pattern": "^[a-z][a-z0-9:-]{0,47}$"}, "ask": {"type": "string", "minLength": 1, "description": "派工單內容；{參數名} 會換成 args 的值"}, "heading": {"type": "string", "minLength": 1, "description": "派工單標題，預設「派工單」"}, "halt": {"type": "string", "minLength": 1, "description": "這一步缺件時回報的 stage 名，預設同 label"}, "payload": {"enum": ["items", "findings"], "description": "交件用哪種 payload，預設同事件的 payload"}, "keep": {"enum": ["list", "envelope"], "description": "回傳只留清單（預設）還是整個信封"}, "stop_if_empty": {"type": "string", "minLength": 1, "description": "清單是空的就正常結束，回傳的 note 用這句話"}}}, "description": "前置步驟：依序、各派一個 tpm-researcher（最多 3 步；limits.event.max_steps 可調，上限 6）"}, "gather": {"type": "object", "additionalProperties": false, "description": "各角度平行（各派一個 tpm-researcher）", "properties": {"label": {"type": "string", "minLength": 1, "description": "派工 label 的前綴（<label>:<角度 key>），預設 gather", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "heading": {"type": "string", "minLength": 1, "description": "派工單標題，可用 {key}；預設「派工單（{key}）」"}, "body": {"type": "string", "minLength": 1, "description": "派工單內容，可用 {ask}、{key} 與參數名；預設就是角度的 ask"}, "tail": {"type": "string", "minLength": 1, "description": "接在資料後面的最後一行"}, "data": {"type": "array", "maxItems": 6, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源：all（全部事項）、kept（skeptic 沒推翻的）、doubted（被推翻或沒被驗證的）、doubted_ids（同上，只有 id）、或 before／after 步驟的 name"}}}}, "angles": {"type": "array", "minItems": 1, "maxItems": 16, "description": "角度清單（最多 8 個；limits.event.max_angles 可調，上限 16）", "items": {"type": "object", "required": ["key", "ask"], "additionalProperties": false, "properties": {"key": {"type": "string", "minLength": 1, "description": "角度代號（事項 id 的前綴）", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "ask": {"type": "string", "minLength": 1, "description": "這個角度要找什麼"}, "type": {"type": "string", "minLength": 1, "description": "可以在 body 用 {type} 引用"}}}}}}, "challenge": {"type": "object", "additionalProperties": false, "description": "tpm-skeptic 的派工單；事項清單會接在後面", "properties": {"ask": {"type": "string", "minLength": 1, "description": "要 skeptic 怎麼反駁"}, "only_status": {"type": "string", "minLength": 1, "description": "只反駁這個 status 的事項（例如 green）"}, "heading": {"type": "string", "minLength": 1, "description": "派工單標題，可用參數名；預設「派工單」"}}}, "after": {"type": "array", "maxItems": 6, "items": {"type": "object", "required": ["name", "label", "ask"], "additionalProperties": false, "properties": {"name": {"type": "string", "minLength": 1, "description": "結果的名字（回傳的鍵，也可以給 data 的 from 引用）", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "label": {"type": "string", "minLength": 1, "description": "派工 label（執行紀錄檔名）", "pattern": "^[a-z][a-z0-9:-]{0,47}$"}, "ask": {"type": "string", "minLength": 1, "description": "派工單內容；{參數名} 會換成 args 的值"}, "heading": {"type": "string", "minLength": 1, "description": "派工單標題，預設「派工單」"}, "halt": {"type": "string", "minLength": 1, "description": "這一步缺件時回報的 stage 名，預設同 label"}, "payload": {"enum": ["items", "findings"], "description": "交件用哪種 payload，預設同事件的 payload"}, "keep": {"enum": ["list", "envelope"], "description": "回傳只留清單（預設）還是整個信封"}, "stop_if_empty": {"type": "string", "minLength": 1, "description": "清單是空的就正常結束，回傳的 note 用這句話"}}}, "description": "收尾步驟：寫文件之前依序執行（最多 3 步；limits.event.max_steps 可調，上限 6）"}, "write": {"type": "object", "additionalProperties": false, "description": "tpm-writer 的派工單", "properties": {"ask": {"type": "string", "minLength": 1, "description": "要寫哪些文件、寫到哪裡"}, "data": {"type": "array", "maxItems": 6, "description": "附在派工單後面的資料（每筆一行「標籤：JSON」）", "items": {"type": "object", "required": ["label", "from"], "additionalProperties": false, "properties": {"label": {"type": "string", "minLength": 1, "description": "這份資料在派工單裡的標籤"}, "from": {"type": "string", "minLength": 1, "description": "資料來源：all（全部事項）、kept（skeptic 沒推翻的）、doubted（被推翻或沒被驗證的）、doubted_ids（同上，只有 id）、或 before／after 步驟的 name"}}}}, "owner_check": {"type": "boolean", "description": "true＝writer 要交出給決策者版並回報 awf check-rules 通過，否則停下交人"}, "heading": {"type": "string", "minLength": 1, "description": "派工單標題，可用參數名；預設「派工單」"}}}, "returns": {"type": "object", "additionalProperties": false, "description": "回傳的鍵名", "properties": {"all": {"type": "string", "minLength": 1, "description": "全部事項的鍵名，預設 items", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "doubted": {"type": "string", "minLength": 1, "description": "被推翻或沒被驗證的 id 的鍵名，預設 refuted", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "challenge": {"type": "boolean", "description": "true＝回傳附上 skeptic 的信封"}}}}}},
+    "closeout": {
+      "type": "array",
+      "maxItems": 20,
+      "description": "選填：合併後的收尾項目（衍生資料的產生器、手寫文件）。沒寫＝沒有收尾。id、kind 與欄位的語意規則見 closeout::definition_errors",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$", "description": "項目 id（不重複）"},
+          "kind": {"enum": ["generator", "manual"], "description": "generator 要有 command；manual 要有 file、不能有 command"},
+          "command": {"type": "string", "minLength": 1, "maxLength": 500, "description": "產生器指令（單行，不含反引號）"},
+          "file": {"type": "string", "minLength": 1, "description": "manual 要手寫的檔（相對路徑）"},
+          "check": {"type": "string", "minLength": 1, "maxLength": 500, "description": "檢查指令（exit 0＝完成）"},
+          "restore": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1}, "description": "check 失敗或逾時要還原的檔（要有 check）"},
+          "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "逾時秒數，預設 300"},
+          "note": {"type": "string", "maxLength": 200, "description": "給人看的說明"}
+        }
+      }
+    },
+    "deliverables": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documents"
+      ],
+      "description": "選填：交付文件（awf deliverables）。enabled 是 true 才啟用；專案有 .claude/teams/deliverables.json 時以那一份為準。沒啟用時流程不產生也不檢查交付文件。用法見 docs/交付文件.md",
+      "properties": {
+        "dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "交付文件放哪（相對專案根目錄）；預設 docs/deliverables"
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "description": "選填：原料 glob 的基準（相對專案根目錄）；不寫就用 run 的目標 repo 或專案根目錄"
+        },
+        "banned_terms_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "選填：禁用字清單（一行一個正規式），交付文件出現就檢查不過"
+        },
+        "summary_sections": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\s`]([^\\r\\n`]*[^\\s`])?$"}, "description": "選填：交付摘要要有哪些節（不能重複；沒寫用：這次交付了什麼、怎麼驗證、需要客戶配合的事）。sdlc-deliver 寫交付文件的 writer 照它寫"},
+        "summary_template": {"type": "string", "minLength": 1, "maxLength": 300, "description": "選填：交付摘要的範本檔（專案內的相對路徑，文字檔）。有設時 writer 照它的小節與版面寫；沒寫 summary_sections 時小節取範本的二級標題"},
+        "audience": {"type": "string", "minLength": 1, "maxLength": 20, "pattern": "^[^\\s`]([^\\r\\n`]*[^\\s`])?$", "description": "選填：交付文件給誰看（寫進派工單的稱呼；沒寫用「客戶」），例如「內部使用單位」。隱私規則不因此放寬"},
+        "show_approvers": {"type": "boolean", "description": "選填：功能開發紀錄的核准紀錄要不要寫核准者名字；預設 false（只寫「人工核准」或「依政策自動核准」）"},
+        "privacy_allow": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "選填：可以出現在交付文件的字串（正規式），例如對外的客服信箱"
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+                "description": "型錄（.claude/teams/deliverables/catalog.json）的文件 id；型錄沒有的就是自訂文件"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "assisted",
+                  "external"
+                ],
+                "description": "auto＝可以從 SDLC 產物產生；assisted＝工具給範本與原料、人補內容；external＝外部證據，只檢查有沒有附"
+              },
+              "depth": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "summary"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "enum": [
+                  "run",
+                  "milestone",
+                  "close"
+                ],
+                "description": "run＝每次交付都更新受影響的小節；milestone、close＝只在里程碑或結案時更新"
+              },
+              "sections": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "原料：相對目標 repo 的 glob"
+              },
+              "on": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "哪類改動會影響它：改動分類（code、test、doc、migration、manifest）、mod:<modifier>、path:<glob>、stage:<段>、recipe:<名>、event:<事件>"
+              },
+              "section_on": {
+                "type": "object",
+                "description": "選填：某個小節只在特定改動時更新。鍵是小節標題，值同 on"
+              },
+              "template": {"type": "string", "minLength": 1, "maxLength": 300, "description": "選填：這份文件的範本檔（專案內的相對路徑，文字檔）。骨架照範本建立、writer 照它的版面與用語寫；沒寫 sections 時小節取範本的二級標題"},
+              "design_sections": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "design.md 要先留的小節"
+              }
+            }
+          }
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "預設 false：列在這裡只是範例，要交哪些由使用者決定"
+        }
+      }
+    },
+    "triage": {
+      "type": "object",
+      "description": "選填：sdlc-plan 的需求分類（triage）",
+      "additionalProperties": false,
+      "properties": {
+        "min_confidence": {"type": "number", "minimum": 0, "maximum": 1, "description": "triage 的信心低於它就不採用建議、改走 feature 完整流程（沒寫用 0.7）。調高＝更常走完整流程；分類只是建議，plan 閘門一律由人核准"}
+      }
+    },
+    "review": {
+      "type": "object",
+      "description": "選填：審查（sdlc-deliver、event-pr-review）留多少發現、報告怎麼呈現",
+      "additionalProperties": false,
+      "properties": {
+        "min_confidence": {"type": "number", "minimum": 0, "maximum": 0.8, "description": "審查發現的信心門檻（沒寫用 0.8）。只能調低：門檻越低留下的發現越多；高於 0.8 會放掉內建本來會留的發現，不接受"},
+        "max_nits": {"type": "integer", "minimum": 0, "maximum": 50, "description": "event-pr-review 的報告裡 Nit 最多列幾則（沒寫用 5）"},
+        "diff_command": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\r\\n`]+$", "description": "event-pr-review 取 diff 的方式，原樣寫進每張派工單（沒寫用「gh pr diff／git diff」）。一行、不含反引號；例如不用 GitHub 的專案寫「glab mr diff 或 git diff」。只是告訴 agent 怎麼取，守門規則（不 approve、不 merge、不 comment）照舊"},
+        "labels": {"type": "object", "additionalProperties": false, "description": "event-pr-review 的報告裡三個嚴重度怎麼寫（沒寫的用內建的 Important、Nit、Pre-existing）。三個詞要彼此不同；只改報告的寫法，交件信封的 severity 不變", "properties": {"important": {"type": "string", "minLength": 1, "maxLength": 20, "pattern": "^[^|\\[\\]\\r\\n`]+$", "description": "重要的發現（沒寫用 Important）"}, "nit": {"type": "string", "minLength": 1, "maxLength": 20, "pattern": "^[^|\\[\\]\\r\\n`]+$", "description": "小問題（沒寫用 Nit；max_nits 限制的就是這一類）"}, "pre_existing": {"type": "string", "minLength": 1, "maxLength": 20, "pattern": "^[^|\\[\\]\\r\\n`]+$", "description": "這次改動之前就有的問題（沒寫用 Pre-existing）"}}},
+        "lenses": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}, "description": "event-pr-review 沒帶 args.lenses 時用哪些 lens（沒寫用內建六個：standards、spec、bugs、security、design、history）。可以寫自己定義的 lens（lenses.pr_review；沒寫那張表時用 lenses.deliver）；寫了內建與名稱表都沒有的名字，profile 判不合規則、workflow 開工前停下交人"}
+      }
+    },
+    "post_merge": {
+      "type": "object",
+      "description": "選填：合併後監看（event-post-merge）怎麼讀 CI、什麼嚴重度要凍結自動合併。沒寫或不合法用內建值",
+      "additionalProperties": false,
+      "properties": {
+        "ci_commands": {"type": "object", "additionalProperties": false, "description": "watcher 讀 CI 用的指令，原樣寫進派工單（沒寫的用內建的 gh 指令）。可用 {repo}（GitHub repo）與 {branch}（base 分支）。CI 不在 GitHub Actions 的專案改這裡；指令要是唯讀的，守門規則照舊", "properties": {"list": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\r\\n`]+$", "description": "列出 base 分支的 CI 執行（沒寫用 gh run list --repo {repo} --branch {branch}）"}, "failed": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\r\\n`]+$", "description": "看失敗那一次的 log（沒寫用 gh run view --log-failed）"}}},
+        "freeze_on": {"type": "array", "maxItems": 3, "items": {"enum": ["blocker", "important", "should_fix"]}, "description": "哪些嚴重度的問題要凍結自動合併。只能多加：blocker 一定凍結（寫不寫都算），這裡可以再加 important、should_fix。沒寫＝只有 blocker"}
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "description": "選填：限制文件。使用者指定哪份文件（架構、設計、前後端規範、審查規範…）套用到哪些段、哪些路徑；workflow 只帶給對得上的 agent，閘門可以要求逐條對照或跑檢查指令",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "file", "stages"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$", "description": "短代號（對照表用），例如 arch、design、frontend、review"},
+          "file": {"type": "string", "minLength": 1, "description": "文件路徑，相對專案根目錄或目標 repo（不能是絕對路徑或含 ..）"},
+          "note": {"type": "string", "maxLength": 200, "description": "一句話說明這份文件管什麼"},
+          "stages": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "套用到哪些段：SDLC 的七段（plan、design、build、sync、test、deliver、merge），或事件的段名（brief、pr-review、post-merge、內建事件類型 meeting、decision、demo-check、reqs-change、upstream，以及 events 自訂的事件名）。寫了不認得的名字 profile 判不合規則。事件的段只帶進派工單：trace 與 check 的閘門檢查只在 SDLC 的段做"},
+          "paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "選填 glob：只適用於碰到這些路徑的工作。build 段只發給擁有的路徑對得上的子任務；其他段整段適用並註明範圍"},
+          "trace": {"enum": ["none", "table"], "description": "table＝該段的執行紀錄要有〈限制對照〉一列（符合／偏離／不適用），缺了或偏離不能政策核准；預設 none"},
+          "check": {"type": "string", "minLength": 1, "description": "選填：檢查指令（在目標 repo 執行）。awf save-run stage 存檔時執行，exit 非 0 不能政策核准"},
+          "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "選填：check 指令的逾時秒數（沒寫用 300）。逾時仍然算沒過"}
+        }
       }
     },
     "extensions": {
       "type": "array",
-      "description": "使用者自己的 agent 加進 SDLC 某一段（工作流程擴充，不是開發規範）：和該段內建的 agent 平行執行，交 findings；blocker／important 的發現會擋住政策核准。每個 agent 也要登記在 guard.config.json 的 extension_agents（build.py --check 會核對）。用 /add-agent 設定",
+      "description": "使用者自己的 agent 加進 SDLC 某一段（工作流程擴充，不是開發規範）：和該段內建的 agent 平行執行，交 findings；blocker／important 的發現會擋住政策核准。每個 agent 也要登記在 guard.config.json 的 extension_agents（awf build --check 會核對）。用 add-agent skill（/agent-workflow:add-agent）設定",
       "items": {
         "type": "object",
         "required": ["name", "agent", "stage", "instructions"],
@@ -87,16 +631,184 @@
         }
       }
     },
+    "recipes": {
+      "type": "object",
+      "description": "選填：依需求類型分流（feature、bugfix、change、hotfix…）。由 triage 建議、人在 plan 閘門核准後寫進 run.json 鎖定，之後只能用 awf save-run escalate 加嚴。省略＝一律走 feature 完整流程",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["description", "stages", "plan_mode"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {"type": "string", "minLength": 1, "description": "什麼情境用這個 recipe（triage 依它分類）"},
+          "gate_mode": {"type": "string", "enum": ["strict", "plan-only"], "description": "選填：閘門模式。strict（預設）＝每個閘門都等人核准；plan-only＝plan 由人核准，其餘閘門由狀態機先試政策核准（結果乾淨才過，有問題就交人）。帶了任何 modifier 時一律 strict"},
+          "stages": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+            "description": "要走的段：內建七段（plan、design、build、sync、test、deliver、merge），或 flow.stages 宣告的自訂段（點名了才會跑）。一定要含 plan（intent 不能省），會寫程式的還要有 build、deliver、merge；不認得的段名由驗證器的語意規則擋"
+          },
+          "plan_mode": {
+            "type": "string",
+            "enum": ["feature", "diagnose", "impact", "invariants", "changelog", "baseline", "research", "revert"],
+            "description": "plan 段的做法：feature 一般需求、diagnose 除錯（重現、根因）、impact 需求變更（既有驗收條件改留刪）、invariants 重構（不能改變的行為）、changelog 依賴升級、baseline 效能基線、research 調研、revert 回退"
+          },
+          "research_angles": {"type": "array", "items": {"type": "string"}, "description": "plan 段平行調研的角度（requirement、specs-adr、code-contracts、upstream，或 profile 的 research_angles 自己定義的）"},
+          "design_lenses": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "design 段 skeptic 的檢查 lens（coverage、plan、system-design、delta、rollback、compat，或 profile 的 lenses.design 自己定義的）"
+          },
+          "test": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "design_review": {"type": "string", "enum": ["never", "auto", "always"], "description": "設計審查：never 不做、auto 依 has_ui、always 一定做"},
+              "security_review": {"type": "string", "enum": ["never", "auto", "always"], "description": "安全審查：never、auto 依 has_security、always"},
+              "modes": {
+                "type": "array",
+                "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+                "description": "verify＝逐條驗收；regression＝加跑受影響舊驗收條件；equivalence＝驗行為等價（refactor）；benchmark＝前後量測（perf）；也可以是 profile 的 test_modes 自己定義的"
+              }
+            }
+          },
+          "deliver_axes": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}, "description": "deliver 段的審查軸（standards、spec、bugs、history，或 profile 的 lenses.deliver 自己定義的）"},
+          "build_kinds": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["code", "test", "doc"]},
+            "description": "build 段允許的子任務種類；publish／merge_gate 依實際 diff 反查，超出就拒推／hold"
+          },
+          "publishable": {"type": "boolean", "description": "false＝不能推送（spike）"},
+          "followup": {"type": "boolean", "description": "true＝結案前一定要記錄後續 run（hotfix）"},
+          "split": {"type": "boolean", "description": "design 段可不可以拆子計劃"},
+          "small": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"research_angles": {"type": "array", "items": {"type": "string"}}, "split": {"type": "boolean"}},
+            "description": "size=small 時的覆寫（只能改調研角度與 split）"
+          }
+        }
+      }
+    },
+    "modifiers": {
+      "type": "object",
+      "description": "選填：疊在 recipe 上、只會加嚴的修飾（ui、security、migration、public_api、large）",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["description"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {"type": "string", "minLength": 1},
+          "add_stages": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "description": "疊上這個 modifier 時加的段：內建的段，或 flow.stages 宣告的自訂段"},
+          "research_angles": {"type": "array", "items": {"type": "string"}},
+          "design_lenses": {"type": "array", "items": {"type": "string"}},
+          "deliver_axes": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}},
+          "model_floors": {"type": "object", "description": "疊上這個 modifier 時各角色的最低模型等級（只會往上）", "additionalProperties": {"type": "string", "enum": ["light", "standard", "strong"]}},
+          "test": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "design_review": {"type": "string", "enum": ["never", "auto", "always"], "description": "設計審查：never 不做、auto 依 has_ui、always 一定做"},
+              "security_review": {"type": "string", "enum": ["never", "auto", "always"], "description": "安全審查：never、auto 依 has_security、always"},
+              "modes": {
+                "type": "array",
+                "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+                "description": "verify＝逐條驗收；regression＝加跑受影響舊驗收條件；equivalence＝驗行為等價（refactor）；benchmark＝前後量測（perf）；也可以是 profile 的 test_modes 自己定義的"
+              }
+            }
+          },
+          "split": {"type": "boolean"}
+        }
+      }
+    },
+    "lenses": {
+      "type": "object",
+      "description": "選填：design 的檢查 lens、design 修訂輪的複查 lens、deliver 的審查軸、PR 審查的 lens 怎麼問（定義）。選哪些仍由 recipes／modifiers 決定（PR 審查由 review.lenses 或 args.lenses）；這裡寫的同名項目換掉內建的問法，新名稱可以讓 recipes 選用。名稱是小寫英數與連字號（40 字以內）。recipe 指到內建與這裡都沒有的名稱時，該段停下交人",
+      "additionalProperties": false,
+      "properties": {
+        "design": {"type": "object", "description": "sdlc-design 的 lens（內建 coverage、plan、system-design、delta、rollback、compat）", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["ask"], "properties": {"ask": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這個 lens 要檢查什麼（問法）"}}}},
+        "design_revise": {"type": "object", "description": "sdlc-design-revise 的複查 lens（內建 resolved、regression，profile 有系統設計方法時加 system-design）。新名稱一律加派，最多採用 8 個", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["ask"], "properties": {"ask": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這個 lens 要複查什麼（問法）"}}}},
+        "deliver": {"type": "object", "description": "sdlc-deliver 的審查軸（內建 standards、spec、bugs、history）；新的軸排在內建四軸後面", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["ask"], "properties": {"ask": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這一軸要審什麼（問法）"}}}},
+        "pr_review": {"type": "object", "description": "event-pr-review 的 lens（內建 standards、spec、bugs、security、design、history）。同名的給內建 lens 加上問法，新名稱可以讓 review.lenses 或 args.lenses 選用。沒寫這張表時用 deliver 那一張；寫了（就算是空物件）就只看這一張", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["ask"], "properties": {"ask": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這個 lens 要審什麼（問法）"}}}}
+      }
+    },
+    "test_modes": {
+      "type": "object",
+      "description": "選填：test 段驗證模式的說明（內建 regression、equivalence、benchmark；verify 是基本的逐條驗收，不能改）。同名的換掉內建說明，新名稱可以讓 recipes 的 test.modes 選用",
+      "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["note"], "properties": {"note": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這個模式要多做什麼驗證、結果怎麼列"}}}
+    },
+    "research_angles": {
+      "type": "object",
+      "description": "選填：plan 段調研角度的定義（內建 requirement、specs-adr、code-contracts、upstream）。同名的換掉 ask；modes 逐個 plan_mode 蓋過內建的；新名稱可以讓 recipes 的 research_angles 選用。工具先定位（awf locate）只認內建角度，自訂角度一律由定位 agent 找",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ask"],
+        "properties": {
+          "ask": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "這個角度要回答的問題（寫清楚去哪裡找、要列出什麼）"},
+          "modes": {"type": "object", "description": "各 plan_mode 專屬的問法（鍵是 plan_mode）", "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 2000}},
+          "locate": {"type": "boolean", "description": "false＝這個角度不查本機檔案（例如查上游 PR），不分定位與分析兩段。沒寫＝照內建（新角度是 true）"}
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "description": "選填：把某一步換成使用者自己的 agent（鍵是「段.步驟」，值是完整 agent_type）。只開放唯讀類的步驟；merge 段、build 段、test 段的驗證與審查不開放。換上去的 agent 要先登記在 guard.config.json 的 extension_agents（對應到被換掉的那個模版角色；沒登記時 awf 拒絕產生腳本），不能是 tpm-／dev- 模版角色。模型分級與下限照被換掉的角色算",
+      "additionalProperties": false,
+      "properties": {
+        "plan.locate": {"type": "string", "minLength": 1, "description": "plan 的定位（原本是 tpm-researcher）"},
+        "plan.research": {"type": "string", "minLength": 1, "description": "plan 的調研分析（原本是 tpm-researcher）"},
+        "plan.challenge": {"type": "string", "minLength": 1, "description": "plan 的 intent 反駁（原本是 tpm-skeptic）"},
+        "design.analyze": {"type": "string", "minLength": 1, "description": "design 的一致性檢查（原本是 tpm-skeptic）"},
+        "design.recheck": {"type": "string", "minLength": 1, "description": "design 修訂輪的複查（原本是 tpm-skeptic）"},
+        "deliver.review": {"type": "string", "minLength": 1, "description": "deliver 的各軸審查（原本是 tpm-reviewer）"},
+        "deliver.verify": {"type": "string", "minLength": 1, "description": "deliver 對審查發現的反駁（原本是 tpm-skeptic）"}
+      }
+    },
+    "briefs": {
+      "type": "object",
+      "description": "選填：簡報（event-brief）的格式假設。沒寫或不合法用內建值",
+      "additionalProperties": false,
+      "properties": {
+        "language_section": {"type": "string", "minLength": 1, "maxLength": 40, "description": "簡報的哪一節寫輸出語言（沒寫用 §1）"},
+        "outputs_section": {"type": "string", "minLength": 1, "maxLength": 40, "description": "簡報的哪一節寫產出路徑（沒寫用 §3）"},
+        "acceptance_section": {"type": "string", "minLength": 1, "maxLength": 40, "description": "簡報的哪一節寫驗收標準（沒寫用 §4）"},
+        "record_pattern": {"type": "string", "minLength": 1, "maxLength": 80, "description": "執行紀錄範例檔的檔名樣式，在 BRIEFS_DIR 底下（沒寫用 *_執行紀錄.md）；只能是檔名，不能有 / 或 \\"},
+        "upstream_keywords": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 40}, "description": "子任務標題含這些字（不分大小寫）就用上游模式（沒寫用 上游、upstream、衝突、PR）。純英數的關鍵字整字比對：前後不能緊接英文字母，PR 不會誤中 prompt"}
+      }
+    },
+    "plan_modes": {
+      "type": "object",
+      "description": "選填：各 plan_mode 的 intent 另外要有的節（覆寫內建值）",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["sections"],
+        "additionalProperties": false,
+        "properties": {"sections": {"type": "array", "items": {"type": "string"}}, "guidance": {"type": "string"}, "tasks_rule": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S", "description": "選填：沒有 design 段的 recipe 在 plan 段拆子任務時，這個 plan_mode 另外的規則（寫進 tasks 的派工單）。沒寫用內建的：只有 diagnose 有一條「先寫會失敗的重現測試、修正依賴它」；stages.build.test_first 是 false 時內建改成「修正後補回歸測試」"}, "refute": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "選填：這個 plan_mode 的 intent 交給 skeptic 反駁時的重點（沒寫用內建的）"}}
+      }
+    },
     "requirements": {
       "type": "object",
-      "description": "需求來源；格式同 merge_gate.py 的 adapter（guard.config.json 的 requirements）。guard.config.json 沒設 path／command 時，merge_gate 讀這裡",
+      "description": "需求來源；格式同 awf merge-gate 的 adapter（guard.config.json 的 requirements）。guard.config.json 沒設 path／command 時，merge_gate 讀這裡",
       "required": ["source"],
       "properties": {
-        "source": {"type": "string", "enum": ["json", "command", "spec-md"]},
+        "source": {"type": "string", "enum": ["json", "command", "spec-md", "openspec"], "description": "openspec＝規格層（awf spec）：path 是規格根目錄（預設 openspec，可以是另一個 repo 的絕對路徑），需求與驗收條件用規格的穩定 id；選了它，awf save-run 才會做規格檢查"},
         "path": {"type": "string"},
+        "change": {"type": "string", "minLength": 1, "description": "source=openspec 才用：這個專案目前對應的變更名稱（changes/ 底下的目錄名）。通常不用寫：save-run 先看 run.json 的 args.change，再看這裡，再用 epic 名"},
+        "section_map": {"type": "object", "description": "source=openspec 才用：intent 的必要節 → proposal 裡算數的節名（標題含這個字就算）。有寫的那一項整項取代內建的對照；「@scenarios」表示變更的規格差異裡有情境就算有這一節", "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}},
         "command": {"type": "string"},
         "id_pattern": {"type": "string"},
-        "notes": {"type": "string"}
+        "notes": {"type": "string"},
+        "structure": {
+          "type": "object",
+          "description": "選填：需求結構宣告，供 awf req-check 做需求一致性檢查（期別、AC、引用、狀態、排程表）。沒寫＝不檢查。period／ac／refs／status 至少要有 key 或 pattern 之一；語意規則在 schema::methodology_errors，見 docs/自訂與擴充.md",
+          "properties": {
+            "period": {"type": "object", "properties": {"key": {"type": "string", "description": "來源是 json／command 時，需求物件的鍵名"}, "pattern": {"type": "string", "description": "來源是 spec-md 時，套在需求區塊上的正規式，恰有一個群組"}}},
+            "ac": {"type": "object", "properties": {"key": {"type": "string", "description": "來源是 json／command 時，需求物件的鍵名"}, "pattern": {"type": "string", "description": "來源是 spec-md 時，套在需求區塊上的正規式，恰有一個群組"}}},
+            "refs": {"type": "object", "properties": {"key": {"type": "string", "description": "來源是 json／command 時，需求物件的鍵名"}, "pattern": {"type": "string", "description": "來源是 spec-md 時，套在需求區塊上的正規式，恰有一個群組"}}},
+            "status": {"type": "object", "properties": {"key": {"type": "string", "description": "來源是 json／command 時，需求物件的鍵名"}, "pattern": {"type": "string", "description": "來源是 spec-md 時，套在需求區塊上的正規式，恰有一個群組"}, "withdrawn": {"type": "array", "items": {"type": "string"}, "description": "狀態值清單（非空字串陣列）"}, "superseded": {"type": "array", "items": {"type": "string"}, "description": "狀態值清單（非空字串陣列）"}}},
+            "schedule": {"type": "object", "description": "排程表：path 是專案內相對路徑，format 是 csv 或 md-table", "properties": {"path": {"type": "string"}, "format": {"type": "string"}, "id_column": {"type": "string"}, "period_column": {"type": "string"}}}
+          }
+        }
       }
     },
     "conventions": {
@@ -128,7 +840,7 @@
                 "fix": {"type": "string"}
               }
             },
-            "check_regex": {"type": ["string", "null"], "description": "commit 標題要符合的正規式；null＝不檢查（check_rules.py --git 只查署名行）"}
+            "check_regex": {"type": ["string", "null"], "description": "commit 標題要符合的正規式；null＝不檢查（awf check-rules --git 只查署名行）"}
           }
         },
         "branch": {
@@ -136,8 +848,30 @@
           "required": ["prefix"],
           "properties": {
             "prefix": {"type": "string", "minLength": 1, "description": "epic 與子任務分支的前綴（同 BRANCH_PREFIX）"},
-            "naming": {"type": "string"}
+            "naming": {"type": "string"},
+            "bases": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 100}, "description": "選填：某些 recipe 專屬的主線分支（recipe 名 → 分支名，不含 remote；remote 一律是守門設定的 base_remote）。沒列的 recipe 用守門設定的 base_branch。例：base_branch 是整合線 develop、hotfix 要從 main 開並併回 main，就寫 hotfix → main。列了的 recipe：狀態機帶給範本的 base、awf publish 的 PR 目標分支、awf recipe check-diff 與交付文件的比對基準都用它（命令列的 --base、--set base= 仍然優先）。鍵要是內建或 profile 自己的 recipe；分支名只收英數與 . _ / -。不合規則時整份不採用。這個值不會讓任何分支變成可以直接 push"},
+            "integrate": {"enum": ["merge --no-ff", "merge"], "description": "選填：子任務分支合進整合分支的方式（dev-integrator 讀）。merge --no-ff＝一律留 merge commit（預設）；merge＝可以 fast-forward。只開放保留各子任務 commit 的合併方式"},
+            "integrate_conflicts": {"enum": ["transit", "in-place", "stop"], "description": "選填：子任務分支（sdlc-build）與修正分支（sdlc-test）合進整合分支有衝突時怎麼辦。transit＝照目標 repo 的規範用中轉分支解（預設）；in-place＝直接在整合分支上解；stop＝不解，中止合併、交人處理。跟上 base 的衝突（sdlc-sync）不讀這個值"},
+            "patterns": {
+              "type": "object",
+              "description": "選填：子任務分支與修正分支的命名樣式（sdlc-build、sdlc-test 照它組分支名；worktree 目錄名不變）。一定以 <prefix><epic> 開頭（前綴照 BRANCH_PREFIX），後面先接一個 . _ - 再寫其餘（不能接 /：<prefix><epic> 分支已經存在，git 不允許它底下再開分支）；其餘只能是英數與 . _ -，不能有連續兩個點、不能以 . 或 .lock 結尾。不合規則時範本用內建樣式",
+              "additionalProperties": false,
+              "properties": {
+                "task": {"type": "string", "maxLength": 120, "pattern": "^<prefix><epic>[._-][A-Za-z0-9._-]*<task>[A-Za-z0-9._-]*$", "description": "子任務分支（沒寫用 <prefix><epic>--<task>）；<task> 是子任務 id，要出現一次"},
+                "fix": {"type": "string", "maxLength": 120, "pattern": "^<prefix><epic>[._-][A-Za-z0-9._-]*(<round>[A-Za-z0-9._-]+<group>|<group>[A-Za-z0-9._-]+<round>)[A-Za-z0-9._-]*$", "description": "test 段平行修正的分支（沒寫用 <prefix><epic>--fix<round>-<group>）；<round> 是第幾輪、<group> 是子計劃 id，各出現一次、中間要隔開"}
+              }
+            }
           }
+        },
+        "pre_commit_check": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\p{Cc}`\\s]([^\\p{Cc}`]*[^\\p{Cc}`\\s])?$", "description": "選填：每次實作提交前要跑的檢查指令（sdlc-build 每次實作提交、sdlc-test 修正輪的派工單帶這一句；結束碼非 0 就回 needs_decision、不要 commit）。1–500 字、單行、不含控制字元與反引號、頭尾不能是空白；沒寫＝派工單不提檢查。內建 profile 不預設"},
+        "quick_check": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\p{Cc}`\\s]([^\\p{Cc}`]*[^\\p{Cc}`\\s])?$", "description": "選填：改動後、跑驗收之前先跑的快速檢查指令（例如 cargo check；sdlc-build 每次實作派工、sdlc-test 修正輪派工單帶這一句：過了才跑驗收，不取代驗收；不是閘門）。合法規則和 pre_commit_check 相同：1–500 字、單行、不含控制字元與反引號、頭尾不能是空白；沒寫＝派工單不提。內建 profile 不預設"},
+        "questions": {
+          "type": "object",
+          "description": "選填：提問的格式",
+          "properties": {
+            "options": {"type": "string", "minLength": 1, "maxLength": 20, "description": "blocking 問題要附幾個選項（寫給 agent 看的文字，例如 2–3、至少 2），預設 2–3"}
+          },
+          "additionalProperties": false
         },
         "pr_size": {
           "type": "object",
@@ -155,8 +889,165 @@
             "format": {"type": "string", "minLength": 1},
             "notes": {"type": "string"}
           }
+        },
+        "repo_docs": {
+          "type": "object",
+          "description": "選填：目標 repo 的審查規範與 PR 範本放在哪（sdlc-deliver、event-pr-review 的派工單照它寫）。相對目標 repo 的路徑，不能是絕對路徑或含 ..",
+          "additionalProperties": false,
+          "properties": {
+            "review": {"type": "string", "minLength": 1, "maxLength": 200, "description": "審查規範（沒寫用 REVIEW.md）"},
+            "pr_template": {"type": "string", "minLength": 1, "maxLength": 200, "description": "PR 說明的範本（沒寫用 .github/pull_request_template.md）"}
+          }
+        },
+        "sync": {
+          "type": "object",
+          "description": "選填：分支怎麼跟上 base（sdlc-sync 與 awf sync-branch 讀它）。沒寫＝auto",
+          "properties": {
+            "strategy": {"enum": ["auto", "rebase", "merge", "transit"], "description": "auto＝已跟上不動；未推送且無衝突 rebase（分支含合併 commit 時改 merge，rebase 會重放已解過的衝突）；已推送且無衝突把 base merge 進來；有衝突走中轉分支。固定值遇到做不到的情況一律停下交人"},
+            "transit_naming": {"type": "string", "minLength": 1, "description": "中轉分支命名，可用 <短名>、<base>、<YYYYMMDD>；前綴要在 guard.config 的 allowed_branch_prefixes 裡"},
+            "backup_ref": {"type": "string", "pattern": "^refs/backup/", "maxLength": 200, "description": "選填：rebase 前備份 ref 的樣式（沒寫用 refs/backup/<branch>-<date>）。一定要在 refs/backup/ 底下，<branch>（分支名，/ 換成 -）與 <date>（YYYYMMDD）各出現一次；其餘只能是英數與 . _ - /。不合規則時工具用內建的樣式"}
+          },
+          "additionalProperties": false
+        },
+        "worktree": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "選填：worktree 空間管理（awf worktree、awf doctor）。沒寫＝用內建預設，不做任何事",
+          "properties": {
+            "build_dirs": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 128}, "description": "worktree 內的建置目錄（相對路徑，例如 target、node_modules）。語意規則（不能是絕對路徑、不含 .. 或 .git 段、不能是機敏檔名）由 awf 判斷"},
+            "doctor": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "awf doctor 的空間提示門檻",
+              "properties": {
+                "max_build_gb": {"type": "integer", "minimum": 1, "maximum": 100000, "description": "建置目錄合計超過幾 GB 就提示"},
+                "min_free_pct": {"type": "integer", "minimum": 1, "maximum": 90, "description": "磁碟可用空間低於幾 % 就提示"}
+              }
+            }
+          }
+        },
+        "merge": {
+          "type": "object",
+          "description": "選填：merge 段怎麼合併。沒寫＝pr（開 PR，由合併 agent 對 PR 做 awf merge-gate 後合併，或由人在平台上合併）",
+          "properties": {
+            "mode": {"enum": ["pr", "local"], "description": "pr＝預設。local＝本機合併、不開 PR：merge 段不派合併 agent，由人自己在本機把分支合進主線（要留合併 commit），再由 awf next --confirm-merge 核對閘門鏈、審過的 commit、diff 形狀與凍結旗標；agent 與主 session 都不合併。不能和 guard.config.json 的 auto_merge.enabled 同時用。保證什麼、不保證什麼見 docs/自動合併信任模型.md〈本機合併〉"}
+          },
+          "additionalProperties": false
         }
       }
-    }
+    },
+    "scrub": {
+      "type": "object",
+      "description": "選填：去客戶化掃描（awf scrub）。要不要掃、規則、範圍、時機都由專案決定；沒寫或 enabled 不是 true＝完全不掃",
+      "properties": {
+        "enabled": {"type": "boolean", "description": "預設 false。開了之後 awf scrub 才會掃"},
+        "terms": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "直接寫在這裡的規則，一條一個正規式。這份檔會進版控，真實名稱請放 terms_files 指到的本機檔"},
+        "terms_files": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "規則檔（相對專案根目錄；一行一個正規式，# 開頭是註解）。可以是 gitignore 的本機檔，不存在就略過並提示"},
+        "paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "只掃這些路徑（glob，相對被掃的 repo）；沒寫＝全部"},
+        "exclude": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "略過這些路徑（glob）"},
+        "when": {"type": "array", "items": {"enum": ["publish"]}, "description": "自動跑的時機：publish＝awf publish 推送前掃要推的檔，命中就不推。空的＝只在人手動跑 awf scrub 時掃"}
+      },
+      "additionalProperties": false
+    },
+    "ci": {
+      "type": "object",
+      "description": "選填：專案的測試／lint CI（awf ci render）。enabled 是 true 才有作用；沒寫＝不產生也不檢查任何 CI 檔。跑哪些指令、哪些必過由專案決定",
+      "properties": {
+        "enabled": {"type": "boolean", "description": "預設 false。開了之後 awf ci render 才會產生 workflow 檔、awf doctor 才檢查漂移"},
+        "provider": {"type": "string", "enum": ["github"], "description": "CI 平台；目前只支援 github（GitHub Actions）"},
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "description": "workflow 名稱，也是檔名（.github/workflows/<name>.yml）；預設 project-ci。不能是 agent-merge-gate"},
+        "jobs": {
+          "type": "array",
+          "description": "要跑的檢查，一項一個 job",
+          "items": {
+            "type": "object",
+            "required": ["id", "run"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$", "description": "job 的代號（不能重複）"},
+              "name": {"type": "string", "minLength": 1, "description": "顯示名稱，也是 GitHub 上的 check 名稱（不能重複）；沒寫用 id"},
+              "run": {"type": "string", "minLength": 1, "description": "要跑的指令（可以多行）。不能寫 GitHub Actions 的運算式，也不能引用 secrets"},
+              "required": {"type": "boolean", "description": "true＝必過：awf ci render --write 會把 name 加進 guard.config.json 的 auto_merge.required_checks（merge gate 要求它出現在 checks 裡）。預設 false"}
+            }
+          }
+        },
+        "triggers": {"type": "array", "minItems": 1, "items": {"enum": ["pull_request", "push", "workflow_dispatch"]}, "description": "觸發時機；預設只有 pull_request"},
+        "runs_on": {"description": "runner 標籤（字串，或自架 runner 用的字串陣列）；預設 ubuntu-latest"},
+        "tiers": {
+          "type": "array",
+          "minItems": 1,
+          "description": "選填：測試分層，一項一層、也是一個 job。有它時不能同時寫 jobs（語意規則報錯）。when 不含 pr 也不含 merge_queue 的層是延後層，要寫 owner 與 notify",
+          "items": {
+            "type": "object",
+            "required": ["id", "run", "when"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$", "description": "層的代號，也是 job id（不能重複）"},
+              "name": {"type": "string", "minLength": 1, "description": "GitHub 上的 check 名稱（不能重複）；沒寫用 id"},
+              "run": {"type": "string", "minLength": 1, "description": "這一層要跑的指令（可以多行），規則同 jobs[].run"},
+              "selector": {"type": "string", "minLength": 1, "description": "選填：這一層在標記系統裡的選擇式（pytest -m 運算式、Jest project 名、nextest filterset）；工具只存取、不解讀"},
+              "when": {"type": "array", "minItems": 1, "items": {"enum": ["pr", "merge_queue", "post_merge", "schedule", "release", "manual"]}, "description": "什麼時候跑：pr、merge_queue（合併佇列）、post_merge（合併後推到分支）、schedule（排程，要寫 cron）、release、manual"},
+              "paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "選填：glob；有寫時改動檔命中其中一個才跑"},
+              "branches": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "選填：PR 的目標分支或 push 的分支；@base＝主線、@integration＝ci.integration_branch"},
+              "cron": {"type": "string", "pattern": "^[0-9*/,\\- ]+$", "description": "when 含 schedule 時必填：五欄 cron"},
+              "role": {"type": "string", "enum": ["important", "unit", "docs"], "description": "選填：important＝重要層（沒標層級的測試算這層）、unit＝build 段單元測試指令、docs＝只改文件時重跑的層；每個 role 至多一層"},
+              "required": {"type": "boolean", "description": "必過；預設 false"},
+              "owner": {"type": "string", "minLength": 1, "description": "延後層必填：失敗時的負責人"},
+              "notify": {
+                "type": "object",
+                "required": ["by", "to"],
+                "additionalProperties": false,
+                "description": "延後層必填：失敗時怎麼通知",
+                "properties": {
+                  "by": {"enum": ["issue", "command", "none"], "description": "issue＝開 issue、command＝跑專案指定的通知指令、none＝只記錄"},
+                  "to": {"type": "string", "minLength": 1, "description": "收件人或指令名稱；不能寫運算式"}
+                }
+              }
+            }
+          }
+        },
+        "tier_rules": {
+          "type": "array",
+          "description": "選填：依風險升級的規則，只能加層、不能減層",
+          "items": {
+            "type": "object",
+            "required": ["id", "escalate"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+              "paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "改動檔命中這些 glob 時升級"},
+              "modifiers": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "run 帶這些 modifier（例如 security、migration、public_api）時升級"},
+              "escalate": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "[\"all\"]＝全部層，或要加跑的層 id"}
+            }
+          }
+        },
+        "marker": {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "description": "選填：測試層級標記的方式",
+          "properties": {
+            "kind": {"enum": ["pytest", "jest", "nextest", "list"]},
+            "list_file": {"type": "string", "minLength": 1, "description": "kind 是 list 時必填：層級清單檔（專案內相對路徑）"}
+          }
+        },
+        "switches": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "選填：分層相關功能的開關，預設全部 false",
+          "properties": {
+            "quarantine": {"type": "boolean", "description": "不穩定測試隔離區"},
+            "acceptance_as_evidence": {"type": "boolean", "description": "驗收測試可以只當證據、不合併"},
+            "docs_only_rerun": {"type": "boolean", "description": "test 之後只改文件時只重跑 docs 層"}
+          }
+        },
+        "integration_branch": {"type": "string", "pattern": "^[A-Za-z0-9._/-]{1,100}$", "description": "選填：小需求合在一起跑的整合分支；預設 integration"},
+        "aggregate_name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$", "description": "選填：彙總 job 的名稱；預設 ci-gate"},
+        "template": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$", "description": "選填：套用過的範本 id（純註記）"}
+      },
+      "additionalProperties": false
+    },
+    "prompt_lang": {"type": "string", "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,2}$", "description": "選填：派工單固定文字（共同前綴、限制文件那幾行、執行紀錄檔那一行等，由片段產生的部分）的語言；值是 plugin 的 workflow-templates/i18n/<值>.json（內建 zh-TW、en）。沒寫或 zh-TW＝內建的字（派工單逐字不變）；找不到那份字串表時退回 zh-TW，awf doctor 提示。只換派工單的字：閘門比對的字（〈限制對照〉的節名與判定詞）用 constraints_format 改；agent 的輸出語言仍是 OUTPUT_LANGUAGE"},
+    "prompt_overrides": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 2000}, "description": "選填：蓋掉字串表裡的某幾個字（鍵 → 字串，1–2000 字），疊在 prompt_lang 選的語言之上。只能蓋字串表（i18n/zh-TW.json）裡已有的鍵，不認得的鍵由語意規則報錯；字串裡的 {名稱} 是代入的變數，拿掉就不會出現"}
   }
 }

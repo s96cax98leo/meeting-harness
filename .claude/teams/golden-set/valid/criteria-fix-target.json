@@ -1,0 +1,39 @@
+{
+ "payload": "criteria",
+ "data": {
+  "status": "done",
+  "summary": "範例",
+  "artifacts": [
+   "_tpm/runs/x/a.md"
+  ],
+  "evidence": [
+   {
+    "claim": "c",
+    "source": "a.md:1",
+    "result": "ok"
+   }
+  ],
+  "confidence": 0.9,
+  "open_questions": [],
+  "derived_work": [
+   "補文件"
+  ],
+  "payload": {
+   "commit": "abc1234",
+   "scope_covered": "all",
+   "scope_skipped": "none",
+   "criteria": [
+    {
+     "id": "T1",
+     "criterion": "402",
+     "command": "pytest",
+     "result": "fail",
+     "evidence": "1 failed",
+     "repro": "跑 pytest；預期 402，實際 400",
+     "fix_target": "acceptance_test",
+     "fix_reason": "spec 第 3 條已改成 400，測試仍斷言 402"
+    }
+   ]
+  }
+ }
+}

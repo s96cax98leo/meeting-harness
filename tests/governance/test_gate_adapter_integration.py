@@ -1,4 +1,4 @@
-"""spec §4.3.11：merge_gate.py check 經守門設定的 command 需求來源呼叫 adapter（由 reqs-adapter 轉綠）。
+"""spec §4.3.11：awf merge-gate check 經守門設定的 command 需求來源呼叫 adapter（由 reqs-adapter 轉綠）。
 
 在暫存專案目錄（git repo）放 spec §3 的守門設定與 adapter 副本，再以 --project-dir 指過去跑 gate；
 守門設定的檔名與路徑一律從 support 的常數組出（spec §4.2.8）。
@@ -7,8 +7,8 @@ import json
 import shutil
 import unittest
 
-from tests.governance.support import (ADAPTER, AUTO_MERGE_SPEC, GUARD_CONFIG_REL, PY, REQUIREMENTS_SPEC, TOOLS_DIR,
-                                      git, git_env, run, tmpdir)
+from tests.governance.support import (ADAPTER, AUTO_MERGE_SPEC, GUARD_CONFIG_REL, REQUIREMENTS_SPEC, awf,
+                                      git, git_env, tmpdir)
 
 SPEC = """# spec：demo
 
@@ -54,8 +54,8 @@ class GateAdapterIntegrationTest(unittest.TestCase):
     def gate(self, head: str):
         env = dict(self.env)
         env.update({"AWF_REQ_BASE": "main", "CLAUDE_PROJECT_DIR": str(self.proj)})
-        r = run([PY, str(TOOLS_DIR / "merge_gate.py"), "check", "--project-dir", str(self.proj),
-                 "--repo", "s96cax98leo/meeting-harness", "--pr", "1", "--head-sha", head, "--no-audit"],
+        r = awf("merge-gate", "check", "--project-dir", str(self.proj),
+                "--repo", "s96cax98leo/meeting-harness", "--pr", "1", "--head-sha", head, "--no-audit",
                 cwd=self.proj, env=env, timeout=300)
         self.assertIn(r.returncode, (0, 1, 3), f"gate exit {r.returncode}：{r.stderr[-400:]}")
         return r, json.loads(r.stdout)
