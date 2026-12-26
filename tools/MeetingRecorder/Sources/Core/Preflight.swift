@@ -111,6 +111,15 @@ func audioProbeVerdict(opened: Bool, targetPeakDBFS: Double, displayPeakDBFS: Do
                                    thresholdDBFS: thresholdDBFS))
 }
 
+/// recorder-fixes（capture spec C-4.4.1）：第 n 次音訊擷取失敗後等幾秒再試；nil＝不再試（最多試 3 次）。
+func probeRetryDelay(afterFailure n: Int) -> Double? {
+    switch n {
+    case 1: return 2
+    case 2: return 4
+    default: return nil
+    }
+}
+
 /// spec §3.10 字面：`音訊裝置無法啟動（輸入：<input>／<inputTransport>；輸出：<output>／<outputTransport>）`。
 func audioDeviceFailedMessage(input: String, inputTransport: String,
                               output: String, outputTransport: String) -> String {

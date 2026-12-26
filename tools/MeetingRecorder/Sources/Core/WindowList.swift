@@ -195,12 +195,16 @@ private func makeRow(_ w: WindowCandidate, displays: [CGRect],
     return row
 }
 
-/// §3.8.1 篩選＋§3.8.2 標記＋§3.8.5 排序（★ → active → 面積大 → windowID 小）＋§3.8.6 label。
+/// §3.8.1 篩選＋§3.8.2 標記＋§3.8.5 排序（有聲音 → ★ → active → 面積大 → windowID 小）＋§3.8.6 label。
+/// audible＝正在播放聲音的 bundle ID（recorder-fixes C-4.6.1）；空集合時順序與沒有這個條件時相同。
 func buildWindowRows(candidates: [WindowCandidate], displays: [CGRect],
-                     chrome: [ChromeWindowInfo], automation: AutomationStatus) -> [WindowListRow] {
+                     chrome: [ChromeWindowInfo], automation: AutomationStatus,
+                     audible: Set<String> = []) -> [WindowListRow] {
     let kept = candidates.filter { exclusionReasons($0).isEmpty }
     let pairs = kept.map { (w: $0, row: makeRow($0, displays: displays, chrome: chrome, automation: automation)) }
     return pairs.sorted { a, b in
+        let pa = audible.contains(a.w.bundleID), pb = audible.contains(b.w.bundleID)
+        if pa != pb { return pa }
         let sa = a.row.meeting != nil, sb = b.row.meeting != nil
         if sa != sb { return sa }
         if a.w.active != b.w.active { return a.w.active }

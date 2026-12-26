@@ -157,3 +157,52 @@ func detectorFeed(paused: Bool, micMuted: Bool) -> DetectorFeed {
     if paused { return DetectorFeed(systemSilence: false, micSilence: false, black: false, suspended: false) }
     return DetectorFeed(systemSilence: true, micSilence: !micMuted, black: true, suspended: true)
 }
+
+// MARK: - recorder-fixes：無聲告警與解除（capture spec §3.1、C-4.3.*、C-4.5.*）
+
+/// 無聲告警的門檻秒數，唯一來源。PreflightRunner.swift 的提示是字串原文，由測試核對兩者相等。
+let silenceAlertSeconds: Double = 180
+
+enum SilenceTransition: Equatable { case none, alert, cleared }
+
+/// 無聲告警：連續安靜滿 seconds 秒回一次 .alert；告警後第一個有聲時段回一次 .cleared。
+/// 每個 windowSeconds 長的時段餵一次，以時段數計時：180 秒、0.5 秒時段時恰在第 360 個安靜時段告警。
+struct SilenceAlarm {
+    private let threshold: Double
+    private let windowSeconds: Double
+    private var detector: SilenceDetector
+    private var t: Double = 0
+    /// 已告警、還沒解除。
+    private(set) var active: Bool = false
+
+    init(thresholdDBFS: Double, seconds: Double, windowSeconds: Double) {
+        self.threshold = thresholdDBFS
+        self.windowSeconds = windowSeconds
+        // detector 由第一個安靜時段的時刻起算；那個時段本身也佔 windowSeconds，所以先扣掉。
+        self.detector = SilenceDetector(thresholdDBFS: thresholdDBFS, seconds: seconds - windowSeconds)
+    }
+
+    mutating func feed(dbfs: Double) -> SilenceTransition {
+        let fired = detector.feed(t: t, dbfs: dbfs)
+        t += windowSeconds
+        if dbfs >= threshold {
+            guard active else { return .none }
+            active = false
+            return .cleared
+        }
+        guard fired, !active else { return .none }     // reset() 後 detector 會再觸發；還沒解除就不重複告警
+        active = true
+        return .alert
+    }
+
+    /// 只重算安靜秒數，active 不變（暫停、繼續、靜音、取消靜音都不算聲音恢復）。
+    mutating func reset() { detector.reset() }
+}
+
+func silenceAlertMessage(source: AudioSource) -> String {
+    let seconds = Int(silenceAlertSeconds)
+    switch source {
+    case .system: return "系統聲音已連續 \(seconds) 秒幾乎沒有聲音（低於 -60 dBFS）：檢查會議 app 的輸出與音量"
+    case .mic: return "麥克風已連續 \(seconds) 秒幾乎沒有聲音（低於 -60 dBFS）：檢查麥克風是否被拔掉或靜音"
+    }
+}

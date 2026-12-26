@@ -9,6 +9,7 @@ enum SchedulerTrack: String, CaseIterable, Equatable { case video, system, mic }
 enum SchedulerEvent: Equatable {
     case sample(track: SchedulerTrack, start: Double, end: Double, formatChanged: Bool)
     case pause, resume, outputDeviceChange, writerFailed(segment: Int), prevTimeout(segment: Int), stop
+    case wake(at: Double)       // 發現電腦睡過；at＝發現那一刻的錄製時鐘 D（recorder-fixes C-4.1.2）
 }
 
 enum SchedulerAction: Equatable {
@@ -28,6 +29,8 @@ struct SegmentScheduler {
     private(set) var prev: Int?
     /// 暫停閘門（R2-D3a）。
     private(set) var gate = PauseGate()
+    /// 睡醒後還沒換段：第一個 start ≥ 這個時刻的 sample 開新段；任何原因開的新段邊界 ≥ 它就清掉。
+    private(set) var wakePoint: Double?
 
     /// 已處理 sample 的最大 end（prevOnly、drop 不更新；spec §4.18.2）。
     private var maxEnd: Double?
@@ -78,6 +81,10 @@ struct SegmentScheduler {
             return [.finish(segment: p)]
         case .stop:
             return stopAll()
+        case let .wake(d):
+            // 暫停中（含已繼續、還沒開段）的睡眠由 resume 的換段吸收；還沒換段又睡一次時取較晚的
+            if !stopped, !gate.paused, !gate.resumePending { wakePoint = max(wakePoint ?? d, d) }
+            return []
         }
     }
 
@@ -105,6 +112,9 @@ struct SegmentScheduler {
             let b = lastSegmentStart.map { max($0, start) } ?? start
             actions += openSegment(boundary: b, reason: reason)
             if route == .resumeBoundary { gate = segmentOpened(gate) }
+        } else if let w = wakePoint, start >= w {
+            // 睡醒後第一個起點 ≥ D 的 sample：優先於格式變更、輸出裝置變更與定期換段
+            actions += openSegment(boundary: start, reason: .sleep)
         } else if formatChanged, let cs = currentStart, formatSwitchAllowed(track, at: start), start > cs {
             // 格式變更提前換段：以第一個新格式 sample 的起點為邊界（design §7.5）
             actions += openSegment(boundary: start, reason: .formatChange)
@@ -141,6 +151,7 @@ struct SegmentScheduler {
         var actions: [SchedulerAction] = []
         switchOnNextSample = false
         outputDeviceChangePending = false
+        if let w = wakePoint, b >= w { wakePoint = nil }
         if let old = current {
             if let p = prev { actions.append(.finish(segment: p)) }
             prev = old
