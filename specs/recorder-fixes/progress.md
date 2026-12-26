@@ -4,31 +4,31 @@
 
 ## 閘門
 - [x] 閘門 1（intent）：使用者 2026-12-26 核准
-- [ ] 閘門 2（design）：設計細節 9 項已於 2026-12-26 回答（`spec.md` §7.1）；spec＋plan 尚未核准
+- [x] 閘門 2（design）：spec＋plan（01aef15）使用者 2026-12-26 核准
 - [ ] 閘門 3（test）
 - [ ] 閘門 4（deliver）
 
 ## 第 1 層
-- [ ] `pipeline-tests`
-- [ ] `capture-red`
+- [x] `pipeline-tests`
+- [x] `capture-red`
 
 ## 第 2 層
-- [ ] `pipeline-asr-env`
-- [ ] `pipeline-no-speech`
-- [ ] `capture-core`
+- [x] `pipeline-asr-env`
+- [x] `pipeline-no-speech`
+- [x] `capture-core`
 
 ## 第 3 層
-- [ ] `pipeline-prep`
-- [ ] `capture-session`
-- [ ] `capture-preflight`
+- [x] `pipeline-prep`
+- [x] `capture-session`
+- [x] `capture-preflight`
 
 ## 第 4 層
-- [ ] `app-tests`
-- [ ] `int-contract`
+- [x] `app-tests`
+- [x] `int-contract`
 
 ## 第 5 層
-- [ ] `app-menubar`
-- [ ] `app-cli-docs`
+- [x] `app-menubar`
+- [x] `app-cli-docs`
 
 ## 每次 push 前（主 session）
 - [ ] 名稱清單已在本機建立（一次性，要使用者同意）

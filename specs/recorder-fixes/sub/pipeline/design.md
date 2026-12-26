@@ -91,7 +91,7 @@ prep：防閒置睡眠 → 背景分離 ＋（等 worker → 拼接，或整檔�
 
 ### 5.3 前處理期間的睡眠
 
-採用 `/usr/bin/caffeinate -i -w <meeting.sh 的 pid>`：prep 開始時起一次，meeting.sh 結束時跟著結束。
+採用 `caffeinate -i -w <meeting.sh 的 pid>`（經 PATH 尋找，測試才換得成替身）：prep 開始時起一次，meeting.sh 結束時跟著結束。
 
 | 選項 | 評估 |
 |---|---|
