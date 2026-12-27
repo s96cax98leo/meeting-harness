@@ -1,96 +1,114 @@
-# 驗證報告：recorder-fixes（整合分片，`b38912e`）
+# 驗證報告：recorder-fixes（整合分片，`7879422`，第 3 輪）
 
-- 驗證對象：`feature/recorder-fixes` @ `b38912ece1f67ea33d76ca8aa81d13ee4bc12bd2`。前一份報告驗的是同一個 HEAD；這次全部重跑，不沿用。
+- 驗證對象：`feature/recorder-fixes` @ `7879422643efd8f95585388bd319c431a5b38c46`。產品程式與 skill 從 `b38912e` 起沒有差異，之後只多了文件與一支測試。
 - 比對基準：`origin/main`＝`ed90c94`。
-- 依據：`spec.md` §4。子計劃條文由各分片逐條判定；本片判跨子計劃與整體的條文，另外查 C-4.1.21。
+- 依據：`spec.md` §4。子計劃條文由各分片逐條判定。
 - log 都在 `_tpm/runs/20261225-sdlc-recorder-fixes/test/logs/`，下文只寫檔名。
-- **結果：pass 11、fail 0、not_verifiable 13。** 醒後聲音「真的寫成檔再解碼」的整套情境，在這個 HEAD 仍**沒有跑過**：編譯被守門擋下（§3.2）。
+- **結果：pass 11、fail 0、not_verifiable 13。** 安全重點沒有找到要擋下的問題。上一輪在同一個 HEAD 的測試，這輪全部重跑，結果相同。
 
 ## 1. 機械檢查
 
 | 指令 | 結果 | log |
 |---|---|---|
-| `bash bin/_lint.sh` | 回 0，26 個檔 | `verify-integration-7-lint.log` |
-| `bash bin/meeting.sh doctor`（隔離路徑） | 有 `✓ mlx-whisper（系統 Python）` 一行；另有一行 ⚠ 說還沒裝專用環境 | `verify-integration-7-doctor.log` |
-| Python 全量 | 650 支全過，沒有略過，1,226 秒 | `verify-integration-7-py.log` |
-| `Tests/run.sh` | 247 支，失敗 0 支 | `verify-integration-7-swift.log` |
-| `build.sh`（輸出到暫存目錄） | 回 0，沒有啟動 | `verify-integration-7-build.log` |
-| 契約、行數、capture 靜態、status、finalize guard（`-v`） | 58 支全過 | `verify-integration-7-contract.log` |
+| `bash bin/_lint.sh` | 回 0，26 個檔 | `verify-integration-10-lint.log` |
+| `bash bin/meeting.sh doctor`（隔離路徑） | 有 `✓ mlx-whisper（系統 Python）`；另有一行 ⚠ 說還沒裝專用環境 | `verify-integration-10-doctor.log` |
+| Python 全量 | 651 支全過，沒有略過，1,101 秒 | `verify-integration-10-py.log` |
+| `Tests/run.sh` | 247 支，失敗 0 支 | `verify-integration-10-swift.log` |
+| `build.sh`（輸出到暫存目錄） | 回 0，沒有啟動 | `verify-integration-10-build.log` |
+| 契約、行數、status、文件、doctor PATH（`-v`） | 27 支全過 | `verify-integration-10-contract.log` |
+| 改壞檢查：這輪新寫的 5 種 | 都變紅，對照全綠 | `verify-integration-10-mutate.log` |
+| 改壞檢查：重跑上一輪的 9 種 | 都變紅，2 組對照全綠 | `verify-integration-10-mutate-r9.log` |
+
+改壞檢查只改 `git archive` 的暫存複本，沒有動 repo。
 
 ## 2. 逐條結果
 
 | 條 | 結果 | 證據 |
 |---|---|---|
 | 4.1.1 | not_verifiable | 由 pipeline 分片逐條判定，本片沒有逐條驗 |
-| 4.1.2 | not_verifiable | 由 capture 分片逐條判定。本片只查 C-4.1.21：沒有找到仍成立的缺陷，但寫檔情境沒有重跑，見 §3 |
+| 4.1.2 | not_verifiable | 由 capture 分片逐條判定。本片只核對 C-4.1.21 的文件更新，見 §4 |
 | 4.1.3 | not_verifiable | 由 app 分片逐條判定，本片沒有逐條驗 |
-| 4.2.1 | pass | `NoticeContract` 2 支；把 Swift 端的值改掉就變紅 |
-| 4.2.2 | pass | `SilenceContract` 2 支；另以 grep 核對：`Sources/` 沒有「15 秒」或 `seconds: 15`，`Detectors.swift:164` 是 180，`PreflightRunner.swift:206,219` 都是 180 秒 |
-| 4.2.3 | pass | `test_skill_seconds`；`SKILL.md:121,122,230` 都是 180 秒 |
-| 4.2.4 | pass | `TakeoverContract` |
-| 4.2.5 | pass | `test_install_command`；`README.md:71,78` 的指令相同，`_asr_env.py:366` 有 `install`。沒有真的安裝 |
-| 4.2.6 | pass | `SleepContract` |
-| 4.2.7 | pass | Swift 的 `testRFClearedAlertRestoresRecording`、`testRFHudAlertText`、`testRFClearingAndActiveAlerts`，以及 `test_status_counts_active_alerts_only`。實際畫面由 4.4.4 看 |
+| 4.2.1 | pass | `NoticeContract` 2 支；Swift 端或 Python 端任一邊改值都變紅 |
+| 4.2.2 | pass | `SilenceContract` 2 支；`Sources/` 搜不到「15 秒」與 `seconds: 15`；`Detectors.swift:164` 是 180，`PreflightRunner.swift:206,219` 都是 180 秒。改常數、改提示、只在註解留 15 秒，都變紅 |
+| 4.2.3 | pass | `test_skill_seconds`；`meeting-record/SKILL.md:121,122,230` 都是 180 秒；只改其中一處也變紅 |
+| 4.2.4 | pass | `TakeoverContract` 2 支；`finish` 不接手 `recording`、worker 不看 pid，兩種改壞都變紅 |
+| 4.2.5 | pass | `test_install_command`；`README.md:71,78` 的指令相同；改字或多加參數都變紅。沒有真的安裝 |
+| 4.2.6 | pass | `SleepContract` 2 支；遇到短段落就停的改壞會變紅 |
+| 4.2.7 | pass | Swift 的 `testRFClearedAlertRestoresRecording`、`testRFHudAlertText`、`testRFLatestAlertMessageActiveOnly`、`testRFClearingAndActiveAlerts`，以及 `test_status_counts_active_alerts_only`。實際畫面由 4.4.4 看 |
 | 4.3.1 | pass | 見 §1 |
 | 4.3.2 | pass | 見 §1；沒有紅燈，沒有用到 `spec.md` §6 第 4 項的例外 |
-| 4.3.3 | pass（靠例外） | 本 epic 改到 10 個既有檔：條文列的 8 個，加上 §6 第 5 項的 2 個。條文的指令以 `5b7fd6e` 為起點，會多列 `tests/governance/` 6 個檔，是合入 main 帶進來的（`git diff --name-only 5b7fd6e ed90c94 -- tests`） |
+| 4.3.3 | pass（靠例外） | 本 epic 改到 10 個既有檔：條文列的 8 個，加上 §6 第 5 項的 2 個。以 `5b7fd6e` 為起點會多列 `tests/governance/` 6 個檔；與 `origin/main` 比較時沒有，是合入 main 帶進來的 |
 | 4.3.4 | pass | `bin/` 頂層 26 個檔；`MenuBar.swift` 997 行、`RecordingSession.swift` 983 行；`_record_finalize.py` 與 `5b7fd6e` 相同 |
-| 4.3.5 | not_verifiable | `plan.md` §3.2 規定由主 session 在 push 前掃描，agent 不跑。只以路徑樣式搜尋新增行與 commit 訊息，唯一命中的是測試用的 `/Users/example` |
-| 4.4.1 至 4.4.9 | not_verifiable | 共 9 條，都要實機，由主 session 之後做；沒有實測 |
+| 4.3.5 | not_verifiable | `plan.md` §3.2 規定由主 session 在 push 前掃描，agent 不跑。只用路徑樣式搜尋，結果見 §3.4 |
+| 4.4.1 | not_verifiable | 要實機，由主 session 之後做，未實測 |
+| 4.4.2 | not_verifiable | 同上 |
+| 4.4.3 | not_verifiable | 同上 |
+| 4.4.4 | not_verifiable | 同上，要看畫面 |
+| 4.4.5 | not_verifiable | 同上 |
+| 4.4.6 | not_verifiable | 同上，要看畫面 |
+| 4.4.7 | not_verifiable | 同上，要看畫面 |
+| 4.4.8 | not_verifiable | 同上 |
+| 4.4.9 | not_verifiable | 同上 |
 
-## 3. C-4.1.21
+## 3. 安全重點
 
-### 3.1 有沒有丟聲音或錯位
+### 3.1 skill 文件
 
-| 情況 | 現在的做法 | 這次的證據 |
-|---|---|---|
-| 畫面先開新段，聲音晚 1 秒以上才到 | 睡醒換段後舊段最多等 5 秒 | `testRFSchedulerPrevAwaitsAudioAfterWake`、`test_prev_timeout_waits_for_audio` |
-| 等聲音時又暫停、換段或換格式 | 還在等的舊段都留著，各自收尾 | `testRFSchedulerPauseKeepsAwaitingAudio`、`…AwaitingAcrossSwitches`、`…FormatChangeKeepsAwaitingAudio` |
-| 換了取樣率的聲音寫進舊段 | 先轉成該段原本的格式 | `testRFSegmentAudioFormatWritten` 真的寫成 AAC 再解碼，長度與音高不變；`testRFSegmentAudioFormatConverts` 試 6 種格式組合 |
+本 epic 改了 **4 份** `SKILL.md`，不是派工單寫的 3 份：`meeting-record`、`meeting-speakers`、`meeting-summary`、`meeting-transcribe`。
 
-讀 `SegmentScheduler.swift`、`SegmentAudioFormat.swift`、`RecordingSession+Segments.swift` 沒有另外找到會丟聲音的路徑。這只是輔助，不能代替實測。
+- 四份的檔頭與 `origin/main` 相同，沒有新增工具權限。
+- 看過整份 skill 差異：沒有新的外部網址、`sudo`、下載後執行，也沒有要求略過檢查或讀 token。整條 diff 的新增行沒有隱藏字元。
+- 「不得編造」「聽過錄音再採信」是收緊，符合本專案的鐵則。
 
-改壞檢查（在暫存複本改）：
+### 3.2 轉錄環境的供應鏈
 
-- `verify-integration-7-mutate.log`：16 種有 15 種讓測試變紅，兩個對照組全綠。沒變紅的是拿掉「單聲道放進每個聲道」的設定；測試有比對兩個聲道的波形而且仍通過，推論是那行多餘，不是測試漏洞。
-- `verify-integration-7-mutate-contract.log`：契約兩邊不一致的 4 種都變紅，對照全綠。
+- 這輪自己以 `uv pip compile` 對官方 PyPI 重新解析：36 個套件的名稱與版本完全相同，鎖定檔的 45 個雜湊全部在官方結果裡，每個套件都有雜湊。
+- 安裝時用 `--require-hashes`（`bin/lib/_asr_env.py:211`）。
+- 這只證明和官方索引一致，不代表套件本身無害。沒有執行真的安裝。
 
-### 3.2 沒有跑的部分
+### 3.3 通知與紀錄
 
-這次試著編譯 `test/main-prev-wait-probe/main.swift`（以正式的 `SegmentWriter` 寫檔），被守門擋下，照派工單不繞過，也沒有換寫法再試。
+- 這輪讀了前處理、睡眠、異常中止三種通知的文字：只有固定句、秒數、結束碼、步驟名與場次代號，沒有場次名、視窗標題或路徑。
+- `prep.notice` 只認兩個固定值，其他內容不會進通知。
+- 異常中止通知的 `userInfo` 帶場次路徑，不會顯示在畫面上；`origin/main` 就這樣寫。
+- log 檔的內容這輪沒有全部重讀。擷取失敗的 log 會寫音訊裝置名稱（C-4.4.3 的需求），名稱可能含人名，貼到公開處前要先看過。
 
-`main-prev-wait-e2e.log` 與 `verify-integration-5-e2e-analyze.log` 是 `b38912e` 之前的結果，不能當成這個 HEAD 的證據。所以「換格式」與「幾個舊段」只有分開測過，沒有在同一條寫檔流程上一起量過；也沒有跑真的 `RecordingSession`。
+### 3.4 機敏值與路徑
 
-### 3.3 條文修訂是否合理
+- 新增行沒有命中常見的金鑰與 token 樣式。沒有比對實際的機敏值清單，push 前仍要做。
+- 已提交的 `verifier.md:11-14` 有 4 行本機絕對路徑，含使用者帳號名，產生時可改成相對路徑。
+- 其餘 `/Users/` 只命中測試用的 `/Users/example`；commit 訊息沒有命中。
 
-- **舊段最多等 5 秒：合理。** 只用在睡醒換段，有上限，兩路聲音都到了就不再等。代價是舊段晚幾秒收尾，ADR 有寫。晚到超過 5 秒仍會少掉，已列為已知例外。
-- **「只看最後 0.1 秒」：合理。** 改回看整段時 `testRFAudioHoldBurstThenSteady` 會變紅；一口氣送達而時間戳正確的情況仍然不補。
-- 三次修訂都由主 session 依全權授權決定，使用者沒有逐條看過，閘門摘要應列出來。
+## 4. 文件更新是否與程式相符
 
-### 3.4 文件落後於程式（不影響判定）
+對照 `1993bc3` 改的 ADR、capture spec §6 與 `SegmentScheduler.swift`、`SegmentAudioFormat.swift`：
 
-- capture `spec.md:199` 的已知例外寫「格式變更時另一路最多約少 2 秒」；排程器現在會留住還在等聲音的舊段，這句至少部分過時。
-- `adr-rf-sleep-switch.md:62` 寫「排程器只留一個舊段」；現在可以留幾段。
+- 同時留幾個舊段（`olds` 陣列）、晚到的聲音依起點分到各段（`distribute`）、格式不同先轉成該段的格式（`matched`），都相符。
+- **一處寫得比程式滿**：spec 說「不會變調」，但 `matched` 轉換失敗時會照原樣交出（`SegmentAudioFormat.swift:41-45`），那時仍可能變調。不影響判定。
 
-## 4. 反作弊檢查
+寫檔再解碼的抽查**不是本片跑的**。主 session 在 `b38912e` 跑過，本片讀了 `main-r4-pause-analyze.log`、`main-r4-fmt-analyze.log`、`main-r4-r7-analyze.log` 的前 30 行：
 
-範圍是 `git diff origin/main...HEAD`。
+- 看到少聲音的是 `J`（晚到 6.5 秒，已知例外）與 `S`。
+- `S` 的麥克風少 0.3 秒、系統聲音多 0.3 秒，與主 session「量測腳本對錯音軌」的說明一致；本片沒有獨立重現。
+- `K`、`L` 檔裡的聲音比「送入」多 1.4 秒（4.00 對 2.60）。報告沒有「少掉」，但多出來的原因本片沒有查，可能只是計算方式。
+
+## 5. 反作弊檢查
+
+範圍是 `git diff origin/main...HEAD`（104 個檔）。
 
 | 項目 | 結果 |
 |---|---|
-| 測試輔助 2 檔 | **沒有放寬檢查。** `ms_slow_ffmpeg.sh` 的紀錄內容與格式不變，只改成一次寫完；`procs_mentioning` 只把無法解讀的位元組換成替代字元，比對條件不變。沒有改斷言，沒有加重試 |
-| 核准狀態 | **提醒**：intent §5.2 寫「若還要改其他既有測試，停下來另請使用者核准」。這 2 檔是主 session 依全權授權代決（`spec.md` §6 第 5 項），使用者沒有逐條看過 |
-| 既有斷言的修改 | 逐段看過，只有 intent §5.2 的 7 項；`R3SyncTests.swift` 另多一個 `rawValue` 斷言，是加嚴 |
-| `ea4e061` 之後的測試 | 只有新增（Swift 6 支、靜態 2 支），沒有刪改任何一行 |
-| skip、only、刪除測試 | 沒有新增 skip，沒有刪除檔案 |
+| 測試輔助 2 檔 | **提醒**：`ms_slow_ffmpeg.sh` 改成一次寫完一行，`procs_mentioning` 容許異常位元組。沒有放寬斷言。intent §5.2 要求改其他既有測試須另請使用者核准，這 2 檔是主 session 代決（`spec.md` §6 第 5 項）；依決定保留 |
+| 既有斷言的修改 | 逐段看過既有測試檔的差異，只有 intent §5.2 的 7 項 |
+| `e2e_check.py` 的判準 | 沒有 `sleepEvents` 時，0.5 秒與 60 秒判準和原本相同；只有睡眠邊界與緊接的下一個邊界不套 |
+| skip、only、刪除測試 | 沒有 |
 | 設定放寬 | `_lint.sh`、`.github`、`.claude/teams/`、`tests/governance` 沒有差異 |
-| 新增壓制註解 | **2 處**：`bin/lib/_asr_env.py:33` 的 `noqa: E402` 是匯入順序；`:380` 的 `noqa: BLE001` 是 doctor 攔下例外。都有理由 |
-| 吞掉錯誤 | **1 處**：`bin/meeting.sh:427` 的 `prep-notice … \|\| true`。寫不進 `notice` 時前處理照樣算完成，只剩 stderr。符合「prep 失敗仍回 0」的既有契約，列出供參考。`bin/transcribe.sh:148,156` 也有 `\|\| true`，但失敗時會印 WARN 並退回系統的 `mlx_whisper`，沒有吞掉 |
-| 格式轉換失敗 | 照原樣寫入並計數，收尾的 log 會註明次數與「可能變調」，沒有吞掉 |
-| 新增重試 | 產品程式的重試是 A5、C2 的需求；測試沒有加重試 |
+| 新增壓制註解 | **2 處**：`bin/lib/_asr_env.py` 的 `noqa: E402`（匯入順序）與 `noqa: BLE001`（doctor 攔下例外）。都有理由 |
+| 吞掉錯誤 | **1 處**：`bin/meeting.sh:427` 的 `prep-notice … \|\| true`。寫不進 `notice` 時，`meeting local` 不會跳過這一場，會繼續呼叫本機總結（`meeting.sh:524` 只看 `notice`）。只由程式讀出，沒有重現 |
+| 新增重試 | 產品程式的重試是 A5（步驟逾時）與 C2（音訊檢查）的需求；測試沒有加重試 |
 
-## 5. 沒有驗的部分
+## 6. 沒有驗的部分
 
-- §3.2 的寫檔情境；C-4.1.21 接上真的 `RecordingSession` 與實機後的行為。
-- 子計劃條文的逐條判定、名稱清單掃描、實機項目、真的安裝轉錄環境。
-- 沒有以 `MH_ASR_VENV` 再跑一次 Python 全量。
+- 名稱清單掃描、實機項目、真的安裝轉錄環境。
+- 子計劃條文的逐條判定；C-4.1.21 接上真的 `RecordingSession` 後的行為。
+- 沒有重跑 capture 的改壞檢查，也沒有以 `MH_ASR_VENV` 再跑一次 Python 全量。

@@ -1,26 +1,26 @@
-# 驗證報告：recorder-fixes／capture 分片（派工第 3 輪）
+# 驗證報告：recorder-fixes／capture 分片（7879422）
 
-- 驗證對象：`feature/recorder-fixes` @ `b38912ece1f67ea33d76ca8aa81d13ee4bc12bd2`；開工與測試跑完後各查一次，相同。worktree 只有未提交的 verifier 報告。
+- 驗證對象：`feature/recorder-fixes` @ `7879422643efd8f95585388bd319c431a5b38c46`；開工與測試跑完後各查一次，相同。
 - 比對基準：`origin/main`。驗收依據：`sub/capture/spec.md` §4，共 47 條。
 - 結果：**pass 46、fail 0、not_verifiable 1（C-4.1.17，要實機闔蓋）**。
-- **限制：這個 HEAD 沒有做「寫成檔案再解碼」的抽查**，編譯被守門擋下，見 §3.3。
-- 本檔取代同一個 HEAD 的前一份報告；測試全部重跑，沒有沿用前一份的結果。
+- `b38912e` 之後，`tools/`、`bin/`、`.claude/` 都沒有變，`tests/` 只多一支 pipeline 的測試檔，其餘是 `specs/` 的文件。capture 的測試仍在目前 HEAD 全部重跑。
+- 本檔取代同一個 HEAD 的前一份報告；測試與檢查都重新跑過，沒有沿用它的結果。
 
-## 1. 機械檢查（全部自己重跑）
+## 1. 機械檢查
 
 log 都在 `_tpm/runs/20261225-sdlc-recorder-fixes/test/logs/`。
 
 | 指令 | 結果 | log |
 |---|---|---|
-| `bash bin/_lint.sh` | 回 0，26 個檔 | `verify-capture-4-lint.log` |
-| `bash bin/meeting.sh doctor`（`MH_DIARIZE_VENV`、`MH_RECORD_HOME` 指到不存在的路徑） | 回 0 | `verify-capture-4-doctor.log` |
-| `/bin/bash tools/MeetingRecorder/Tests/run.sh` | 247 支，失敗 0 | `verify-capture-4-swift.log` |
-| capture 相關的 18 個 Python 測試模組 | 249 支全部通過，沒有略過 | `verify-capture-4-py.log` |
-| `tools/MeetingRecorder/build.sh`，`MH_RECORDER_DEST` 指到暫存目錄 | 回 0，沒有啟動產出的 app | `verify-capture-4-build.log` |
+| `bash bin/_lint.sh` | 回 0，26 個檔 | `verify-capture-7-lint.log` |
+| `bash bin/meeting.sh doctor`（`MH_DIARIZE_VENV`、`MH_RECORD_HOME` 指到不存在的路徑） | 回 0 | `verify-capture-7-doctor.log` |
+| `/bin/bash tools/MeetingRecorder/Tests/run.sh` | 247 支，失敗 0 | `verify-capture-7-swift.log` |
+| capture 相關的 18 個 Python 測試模組（設 `MH_CLIENT_NAMES_FILE`） | 249 支，失敗 0、略過 0，410 秒 | `verify-capture-7-py.log` |
+| `tools/MeetingRecorder/build.sh`，`MH_RECORDER_DEST` 指到暫存目錄 | 回 0，沒有啟動產出的 app | `verify-capture-7-build.log` |
 
 ## 2. 逐條結果
 
-「static」類測試只看程式形狀，不代表實際錄製時觀察過。條文「測試」欄列的測試名稱都逐一在上面的 log 裡找到，而且都通過。
+「static」類測試只看程式形狀，不代表實際錄製時觀察過。條文「測試」欄列的名稱都在上面的 log 裡比對過，沒有缺。
 
 | 條號 | 結果 | 證據 |
 |---|---|---|
@@ -44,15 +44,15 @@ log 都在 `_tpm/runs/20261225-sdlc-recorder-fixes/test/logs/`。
 | C-4.1.18 | pass | `SleepStatic.test_sleep_logged_on_detect` |
 | C-4.1.19 | pass | `testRFSleepLedger`、`testRFSleepNotificationText`、`SleepStatic.test_ledger_flushed_at_stop` |
 | C-4.1.20 | pass | `testRFSchedulerWakeClearedByOtherSwitch` |
-| C-4.1.21 | pass | 條文列的測試都通過，見 §3；沒有寫檔解碼的證據 |
+| C-4.1.21 | pass | 條文列的測試都通過，見 §3 |
 | C-4.2.1 | pass | `StartGateStatic.test_samples_gated` |
 | C-4.2.2 | pass | `StartGateStatic.test_accept_after_start_capture`。條文指定只查形狀，兩次開錄失敗沒有實際造過 |
 | C-4.2.3 | pass | `StartGateStatic.test_did_stop_gated`、`test_user_stopped_stream_is_normal_stop` |
-| C-4.3.1 | pass | `testRFSilenceConstant`、`SilenceStatic.test_single_source`；搜尋 `Sources/` 只有 `Detectors.swift:164` 一處定義 |
+| C-4.3.1 | pass | `testRFSilenceConstant`、`SilenceStatic.test_single_source`；`Sources/` 只有 `Core/Detectors.swift:164` 一處定義，沒有 `seconds: 15` |
 | C-4.3.2 | pass | `testRFSilence179And180` |
 | C-4.3.3 | pass | `testRFSilenceFromStart` |
 | C-4.3.4 | pass | `testRFSilenceIntermittent` |
-| C-4.3.5 | pass | `testRFSilenceMessage`、`PreflightTextStatic.test_matches_constant`、`SilenceStatic.test_no_15_seconds`；搜尋整個 `Sources/` 沒有「15 秒」 |
+| C-4.3.5 | pass | `testRFSilenceMessage`、`PreflightTextStatic.test_matches_constant`、`SilenceStatic.test_no_15_seconds`；整個 `Sources/` 沒有「15 秒」 |
 | C-4.4.1 | pass | `testRFProbeRetryDelay` |
 | C-4.4.2 | pass | `ProbeStatic.test_retry_loop` |
 | C-4.4.3 | pass | `ProbeStatic.test_error_code_logged` |
@@ -70,57 +70,60 @@ log 都在 `_tpm/runs/20261225-sdlc-recorder-fixes/test/logs/`。
 | C-4.6.6 | pass | `AudibleStatic.test_single_listing` |
 | C-4.6.7 | pass | `testSystemAudioCheckTwoStage`、`testSystemAudioWarnOnlyResult`、`test_warn_only_starts_with_notice` |
 | C-4.7.1 | pass | `RecordingSession.swift` 983 行；`bin/` 頂層 26 個檔；`_record_finalize.py` 與 `origin/main` 沒有差異；`test_ms_refactor` |
-| C-4.7.2 | pass | capture 的測試 commit（`4e389c6`、`c7feefb`）只改 6 個既有檔，`main.swift` 只多一列。`143049a` 另改的 2 個測試輔助檔依總覽 spec §6 第 5 項處理 |
+| C-4.7.2 | pass | capture 的測試 commit（`4e389c6`、`c7feefb`）只改 6 個核准的既有檔，`main.swift` 只多一列。`143049a` 另改的 2 個測試輔助檔依總覽 spec §6 第 5 項的例外處理 |
 
 ## 3. C-4.1.21
 
 ### 3.1 判通過的依據
 
-| 情況 | 這輪自己跑過的測試 |
+依條文指定的測試判定：`testRFAudioHold*` 9 支、`testRFSchedulerDeviceChangeWaitsForHeldAudio`、`testRFSchedulerPrevAwaitsAudioAfterWake`、`SleepStatic.test_held_audio_released`、`test_rf_capture_hold_static` 7 支都通過。
+
+### 3.2 寫檔再解碼的抽查（主 session 執行，不是本分片跑的）
+
+來源：`main-r4-pause-analyze.log`、`main-r4-fmt-analyze.log`、`main-r4-r7-analyze.log`。派工單說是在 `b38912e` 跑的；log 沒有寫 commit，無法另外確認。這份結果只當補充，不是判定的依據。
+
+| 情境 | log 的結果 | 我的核對 |
+|---|---|---|
+| i、J：聲音晚到超過 5 秒 | 各少 1.5、0.5 秒 | 符合 spec §6 的已知例外 |
+| S：等聲音時系統聲音換格式 | 麥克風少 0.3 秒 | 與「量測對錯音軌」相符：系統聲音正好多 0.3 秒，兩路合計送入與寫出都是 22.70 秒；`analyze.py` 用音軌順序認來源 |
+| K、L：等聲音時停止、暫停 | 檔裡比送入多 1.4 秒 | 量測的算法造成：「送入」只算停止或暫停之前送達的，之後才送達、但屬於停止點之前的聲音也會寫進檔 |
+| M、e：系統聲音第一格顯示偏 +3.04 秒 | 沒有少聲音 | 不是真的偏 3 秒：M 的系統聲音從第 103 秒才開始送，不可能有第 100 秒的內容。推斷是第一格含靜音，過零次數變少而估錯頻率；若是如此，實際約偏 0.04 秒 |
+| 其餘 | 沒有少聲音 | 無 |
+
+K、L、M 的說明是讀 `test/integration/probe-r6/main.swift` 與 `analyze.py` 得到的；e 的情境定義在 `test/fix-capture-1-probe/e2e-pause/main.swift`。主 session 用的程式是否與它相同，沒有確認。抽查程式照接線重寫，沒有跑真的 `RecordingSession`。
+
+## 4. 文件更新是否與程式相符
+
+| 文件 | 結果 |
 |---|---|
-| 畫面先開新段、聲音晚到 | `testRFSchedulerPrevAwaitsAudioAfterWake`：早於新段起點的聲音寫進舊段，兩路都到才收尾 |
-| 等聲音時暫停、繼續、再暫停、又睡著、停止 | `testRFSchedulerPauseKeepsAwaitingAudio`、`testRFSchedulerAwaitingAcrossSwitches` |
-| 等聲音時輸出裝置變更或格式變更 | `testRFSchedulerDeviceChangeWaitsForHeldAudio`、`testRFSchedulerFormatChangeKeepsAwaitingAudio` |
-| 沒確認就寫出 | `testRFAudioHoldReleasedUndecided`、`testRFAudioHoldBriefThenGap`、`testRFAudioHoldBurstThenSteady`、`testRFAudioHoldBurstReleasedAsIs` |
-| 晚到的聲音以新取樣率寫進舊段 | `testRFSegmentAudioFormatConverts`、`testRFSegmentAudioFormatWritten`（寫成 AAC 再解碼）、`testRFSegmentAudioFormatGap` |
-| `RecordingSession` 的接線 | `test_held_audio_released`、`test_rf_capture_hold_static` 7 支 |
+| capture spec §6：暫停或格式變更時舊段繼續等、格式不同先轉換 | 相符：`SegmentScheduler` 的 `retire`、`distribute`，`SegmentWriter` 寫檔前呼叫 `matched`。「不會變調」有一個例外沒寫：轉換失敗時會計數，並在 log 註明「該處可能變調」 |
+| 睡眠 ADR：裝置變更等聲音寫完，暫停與格式變更立刻換段，可同時留幾個舊段 | 相符 |
+| `meeting-record` 的 SKILL.md：180 秒、睡眠換段與通知、視窗順序 | 與 capture 的程式相符；接手收尾、前處理通知屬其他分片，沒有核對 |
 
-### 3.2 讀程式核對（輔助，不是實測）
+`Core/SegmentScheduler.swift:117` 的註解還寫「再換一次就會收掉它們所屬的舊段」，已落後於程式與 ADR。只是註解，不影響行為。
 
-- 暫停、繼續、停止、又睡著之前都先呼叫 `releaseHeldAudio()`；停止時在收段之前寫出。
-- 舊段每秒檢查一次，第 5 秒一定收尾；排程器逐段分流，沒看到漏寫的路徑。
-- 沒睡過時 `awaitsAudio` 恆為 false，換段與暫停照舊只留一個舊段。
-- 格式轉換器會留住最後約 1 毫秒，換回原格式或時間戳跳開時不補出。照字面不是「完全不丟」，但量極小，我不判不通過。
+## 5. 安全檢查（只看 capture 範圍）
 
-### 3.3 沒有做到的抽查
+- `meeting-record` 的 SKILL.md 改動是行為說明，沒有新的權限要求，也沒有要 agent 自動執行的新指示。
+- 睡眠通知只有秒數，沒有場次名、視窗標題、路徑。
+- 音訊程序查詢只讀屬性；`AudioProcesses.swift` 沒有寫 log，查到的 bundle ID 與執行檔路徑只用來排序。
+- 音訊檢查失敗的 log 會寫輸入與輸出裝置名稱（C-4.4.3 要求）。裝置名稱可能含人名，對外貼 log 前要留意。
+- `tools/`、`bin/`、`tests/`、`.claude/` 新增的行，用樣式搜尋沒有找到真實的本機家目錄路徑、token 或私鑰；命中的只有查授權用的標頭（變數，不是值；屬 pipeline）。這是樣式搜尋，沒有比對機敏值清單。
+- 已提交的 `specs/recorder-fixes/verifier.md` 有 4 行本機絕對路徑，含使用者帳號名稱。`origin/main` 已有 34 個檔含同樣的路徑，不是新的外洩；仍建議改成相對路徑。該檔由工具產生，不在本分片範圍。
 
-- 編譯寫檔抽查程式（`_tpm/runs/20261225-sdlc-recorder-fixes/test/verify-capture-2-probe/e2e-r6/main.swift`，11 種情境）時，`swiftc` 被守門擋下。照派工單停下，沒有繞過，所以那支程式沒有執行過。
-- 我看過 `main-prev-wait-e2e.log` 的末段（E 到 H 情境）：留著聲音的版本沒有少聲音。但那是 `55408e2`、`b38912e` 之前的程式，也不是我跑的，只當線索。
-- 因此「正式 `SegmentWriter` 在這些情境寫出的檔沒有少聲音、沒有錯位」在這個 HEAD 沒有獨立證據。
+## 6. 反作弊檢查
 
-### 3.4 條文是否合理
+capture 範圍沒有未核准的放寬：
 
-合理。5 秒上限、分不清時的判斷、裝置變更要等，都有寫明，例外也列在 §6。有兩處文字落後於程式，不影響判定：
+- 沒有新增 skip、only，沒有刪除測試檔，沒有改 lint 或 CI 設定。新增的 `# noqa` 有 2 處，在 pipeline 的 Python 檔，不屬於 capture。
+- 既有測試的修改限於核准的 5 項；`e2e_check.py` 沒有睡眠紀錄時判準不變。
+- 測試輔助 2 檔（`ms_slow_ffmpeg.sh`、`test_r3_finalize_guard.py`）不在 intent §5.2，靠總覽 spec §6 第 5 項的例外（主 session 代決，使用者後來答覆保留）；沒有動斷言、沒有加重試。
+- 本 epic 新增的測試：`RFCaptureTests.swift` 從初版到 HEAD 只增不刪。`test_rf_capture_static.py` 有兩處比對改成先展開 `writeAudio`，檢查的順序與條件沒有放寬。`testRFAudioHoldReleasedUndecided` 的預期改過一次，隨 capture spec §6 記載的修訂。
+- 產品程式新增的重試是 C-4.4.2 要求的，每次失敗都寫 log。
 
-- capture spec §6 說格式變更時另一路的聲音「可能少掉，最多約 2 秒」。現在還在等聲音的舊段會留著。
-- `adr-rf-sleep-switch.md` 說「排程器只留一個舊段」。現在可以同時留幾段。
-
-C-4.1.21 的修訂與兩個測試輔助檔的修改由主 session 依全權授權代決，**使用者沒有逐條看過**，請在 test 閘門列出。
-
-## 4. 反作弊檢查
-
-capture 範圍沒有發現：
-
-- 沒有新增 skip、only、壓制註解，沒有刪除測試檔，沒有放寬 lint、型別或覆蓋率設定。整個 epic 的 diff 有 2 處 `# noqa`，都不在這一片。
-- `b9d7ea1` 之後，`RFCaptureTests.swift` 只新增測試與改一行註解，沒有刪改斷言。
-- 測試輔助沒有放寬：`ms_slow_ffmpeg.sh` 寫的內容不變，只改成一次寫完；`test_r3_finalize_guard.py` 只把 `ps` 輸出的異常位元組換成替代字元，比對條件不變。
-- `e2e_check.py` 的放寬限於核准的第 7 項；沒有睡眠紀錄時判準不變。
-- Swift 測試直接用正式的 Core 程式，沒有替身。
-- 格式轉換失敗時照原樣寫，但會計數並寫進收尾 log，沒有吞掉。
-
-## 5. 沒有驗的
+## 7. 沒有驗的
 
 - 所有實機項目：闔蓋睡眠、兩次開錄失敗、藍牙裝置重試、播放聲音時的視窗順序。
 - 真正的 `RecordingSession`：只有靜態檢查與讀程式。
-- 寫檔再解碼的抽查（§3.3）。
+- 寫檔再解碼的抽查沒有自己重跑。
 - 全量 Python 測試，以及 app、pipeline 子計劃。
