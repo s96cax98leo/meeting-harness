@@ -3,14 +3,14 @@
 併入總覽後以 `../../progress.md` 為準；子任務不改本檔。
 
 ## 第 1 層
-- [ ] `capture-red`：驗收測試、已核准的 5 項既有測試與驗收工具修改
+- [x] `capture-red`：驗收測試、已核准的 5 項既有測試與驗收工具修改
 
 ## 第 2 層
-- [ ] `capture-core`：Core 的判斷邏輯與資料欄位
+- [x] `capture-core`：Core 的判斷邏輯與資料欄位
 
 ## 第 3 層（並行）
-- [ ] `capture-session`：B1、B2、C1、C3(a) 的錄製端；沒有聲音的段落不多算空隙
-- [ ] `capture-preflight`：C1 提示文字、C2 重試、C4 偵測與排序
+- [x] `capture-session`：B1、B2、C1、C3(a) 的錄製端；沒有聲音的段落不多算空隙
+- [x] `capture-preflight`：C1 提示文字、C2 重試、C4 偵測與排序
 
 ## 實機（主 session，使用者同意後）
 - [ ] 錄製中闔蓋一次（C-4.1.17）

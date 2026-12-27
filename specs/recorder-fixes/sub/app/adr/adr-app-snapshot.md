@@ -1,6 +1,6 @@
 # ADR：選單例行更新不在主執行緒讀檔（C3(b)）
 
-- 狀態：提議，待閘門 2 核准
+- 狀態：已採用（閘門 2，使用者 2026-12-26 核准）
 - 日期：2026-12-26；同日依設計審查修正 `refresh()` 呼叫處的做法
 - 範圍：`Trigger/MenuBar.swift`、`Trigger/MenuBarSnapshot.swift`（新）、`Trigger/MenuBar+HUD.swift`、`Trigger/MenuBar+Notifications.swift`、`Core/Trigger.swift`、`Core/Control.swift`
 

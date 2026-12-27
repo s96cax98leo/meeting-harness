@@ -1,6 +1,6 @@
 # spec：recorder-fixes／app
 
-- 上游：`../../intent.md`、`../../outline.md`、`design.md`、`adr/`。狀態：草稿，待彙整與閘門 2。
+- 上游：`../../intent.md`、`../../outline.md`、`design.md`、`adr/`。狀態：閘門 2 已核准（使用者 2026-12-26，`01aef15`）。
 - Story 用 intent 的項目代號（A3、A4、B2、C1、C3）。條號 `A3-1` 等只在本檔內引用，**不是任務編號**。
 - 測試欄：`swift:` 指 `tools/MeetingRecorder/Tests/MSCoreTests.swift`；`static:` 指 `tests/record/test_rf_app_static.py`；`finish:` 指 `tests/record/test_ms_record_finish.py`；`docs:` 指 `tests/record/test_rf_app_docs.py`；`status:` 指 `tests/record/test_rf_app_status.py`。
 

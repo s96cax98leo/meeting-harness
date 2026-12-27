@@ -1,6 +1,6 @@
 # ADR：開錄失敗時怎麼不留下殘段
 
-- 狀態：提議（待 recorder-fixes 閘門 2 核准）
+- 狀態：已採用（閘門 2，使用者 2026-12-26 核准）
 - 日期：2026-12-26
 - 範圍：`Capture/RecordingSession.swift`
 

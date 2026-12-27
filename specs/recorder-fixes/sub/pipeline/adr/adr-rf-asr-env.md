@@ -1,6 +1,6 @@
 # ADR：轉錄用哪一個 Python 環境
 
-- 狀態：提議（待 recorder-fixes 閘門 2 核准）
+- 狀態：已採用（閘門 2，使用者 2026-12-26 核准）
 - 日期：2026-12-26
 - 範圍：`bin/lib/_asr_env.py`（新）、`bin/lib/_asr_env.txt`（新，版本鎖定檔）、`bin/lib/_asr_worker.py`、`bin/transcribe.sh`、`bin/meeting.sh` 的 `doctor`
 
@@ -42,7 +42,7 @@
 - 整檔轉錄的測試把替身放在 PATH 最前面，會落在第 1 列。
 - worker 的測試用 `PYTHONPATH` 換掉 `mlx_whisper` 套件；重新執行時保留環境變數，`PYTHONPATH` 仍排在專用環境的套件之前。
 - 可用與否不靠匯入判斷，所以「一次執行只匯入一次」的測試（`test_ms_incremental_asr.py:239-247`）不受影響。
-- 以上是讀碼的結論，還沒有實跑；由 spec P5.1 驗證。不需要改任何既有測試。
+- 以上是讀碼的結論，已由 spec P5.1 實跑驗證（`7879422`，有、沒有替身轉錄環境各 651 支全過）。不需要改任何既有測試。
 
 ### 安裝與升級
 

@@ -1,6 +1,6 @@
 # spec：capture（錄製程序、開錄前檢查與視窗排序）
 
-- 上游：`../../intent.md`（閘門 1 已核准）、`../../outline.md`、`design.md`、`adr/`。狀態：草稿，待彙整與閘門 2。
+- 上游：`../../intent.md`（閘門 1 已核准）、`../../outline.md`、`design.md`、`adr/`。狀態：閘門 2 已核准（使用者 2026-12-26，`01aef15`）；之後的修訂見 §6。
 - Swift 路徑省略 `tools/MeetingRecorder/Sources/`；`MR`＝`specs/meeting-record/spec.md`，`MS`＝`specs/meeting-speed/spec.md`；行號以 `5b7fd6e` 為準。
 - 條號加前綴 `C-`，避免與另外兩個子計劃撞號。B1、B2、C1–C4 是 intent 的引用代號，不是任務編號。
 - 測試欄：`swift:` 指 `tools/MeetingRecorder/Tests/RFCaptureTests.swift` 的函式；`static`、`e2e`、`finalize` 指 `tests/record/test_rf_capture_static.py`、`test_rf_capture_e2e.py`、`test_rf_capture_finalize.py`。
@@ -197,6 +197,9 @@ func audibleBundleIDs(_ processes: [AudioProcessInfo], bundleIDOfApp: (String) -
 - 2026-12-26 第三次修訂 C-4.1.21：第三輪驗證發現，醒後畫面先開新段、時間戳正確的聲音晚 1 秒以上才到時，舊段已收尾，段首聲音會少掉；另補「落後先變小再持平就中斷」的判斷。核准方式同上。
 - 已知例外：只留到極少數聲音（約 0.1 秒以內）時看不出落後有沒有變小，可能誤補這一小段；聲音晚到超過 5 秒時，早於新段起點的部分仍會少掉。
 - 2026-12-27 補正 C-4.1.21 的實作（條文不變）：等聲音時按暫停、或某一路聲音格式變更而換段，舊段都會繼續等，晚到的聲音照起點分到各段；格式與該段不同的聲音先轉成該段的格式再寫，不會變調。原本「格式變更時另一路可能少掉約 2 秒」的例外因此取消。寫檔再解碼的抽查沒有再看到少聲音；抽查是照接線重寫的，沒有跑真的錄製。
+- 已知例外：醒後聲音晚到 2 秒以上、而另一路同時沒有聲音時，那段聲音在影音檔裡，但音量時段已先記成空的，逐字稿可能少幾秒。交付審查讀程式與計算得出，沒有實機重現；`origin/main` 就有 0.3 秒定案的規則。
+- 已知例外：醒後新段只收到一個畫面、還沒有聲音就停止或暫停時，該段會被捨棄，但 `sleepEvents` 與通知仍寫已換新段。不影響錄音內容；讀程式得出，沒有重現。
+- 已知例外：聲音格式轉換失敗時照原樣寫入並記 log，該處可能變調。
 - 已知例外：醒後壅塞以平時 1.5 倍速以下送完時可能誤補（ADR adr-rf-sleep-switch〈後果〉的已知限制）。
 
 ## 7. 疑慮

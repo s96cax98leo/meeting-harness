@@ -1,6 +1,6 @@
 # spec：recorder-fixes（總覽）
 
-- 上游：`intent.md`（閘門 1 已核准）、`design.md`。狀態：草稿，待閘門 2。設計細節的 9 項決定見 §7.1；那是細節決定，不是 spec＋plan 的核准。
+- 上游：`intent.md`（閘門 1 已核准）、`design.md`。狀態：閘門 2 已核准（使用者 2026-12-26，`01aef15`）。設計細節的 9 項決定見 §7.1；那是細節決定，不是 spec＋plan 的核准。
 - 本檔只放跨子計劃的條件；各項細節在 [pipeline](sub/pipeline/spec.md)、[capture](sub/capture/spec.md)、[app](sub/app/spec.md)。
 - 條號 `4.x.y` 是 merge gate 的需求格式（`tools/merge_gate_project/reqs_from_spec.py`），不是任務編號。它只讀本檔，所以 4.1 把三份子計劃的條件整份納入。
 - Story 欄用 intent §1 的項目代號（A1–A5、B1–B2、C1–C4）。
@@ -129,7 +129,7 @@ intent §4 的修訂表沒有列到、規劃時才發現的：
 
 ### 7.1 使用者已決定的設計細節（2026-12-26）
 
-這些決定超出 intent 字面，或與既有條文衝突。spec＋plan 的核准仍待閘門 2。
+這些決定超出 intent 字面，或與既有條文衝突。spec＋plan 的閘門 2 已核准（使用者 2026-12-26，`01aef15`）。
 
 | # | 決定 | 理由與代價 | 條文 |
 |---|---|---|---|

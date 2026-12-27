@@ -1,7 +1,7 @@
 # design：recorder-fixes／app（選單 app、浮動視窗、接手收尾與使用說明）
 
 - 上游：`../../intent.md`（閘門 1 已核准）、`../../outline.md`。縮寫、行號、項目代號同 intent；Swift 路徑省略 `tools/MeetingRecorder/Sources/`。
-- 狀態：草稿，待彙整與閘門 2。`specs/_templates/` 不存在，格式沿用 `specs/meeting-speed/`。
+- 狀態：閘門 2 已核准（使用者 2026-12-26，`01aef15`）。`specs/_templates/` 不存在，格式沿用 `specs/meeting-speed/`。
 - **系統設計判斷：功能層。** 理由：沒有新服務、新資料儲存或跨服務呼叫；只改既有選單程序怎麼讀檔、怎麼畫，以及一支 CLI 的判定條件。
 
 ## 1. 用例、限制與假設
