@@ -17,6 +17,9 @@ CLI：
 - python3 _record_lib.py state-set <場次> <stage> <status> [--run-id ID]：寫一個 stage（帶 runId 時一併寫）；
   寫入成功回 0、等鎖逾時或寫不進回 1、參數錯 2。
 - python3 _record_lib.py state-begin <場次> <runId> <stage>…：寫 prep: {runId, startedAt, expect}；結束碼同上。
+- python3 _record_lib.py transcript-empty <場次>：段落檔合法而且所有文字都是空白回 0；其他（含缺檔、壞檔）回 1；參數錯 2。
+- python3 _record_lib.py prep-notice <場次> <runId>：這次 prep 沒有人聲時寫 prep.notice（no_meeting_audio｜no_speech）
+  並印出；寫入成功或不需要寫回 0、寫不進回 1、參數錯 2（recorder-fixes sub/pipeline spec §2.2、§2.3）。
 
 呼叫端以 python3 "$BIN/lib/_record_lib.py" 執行；Python 端以 sys.path.insert(0, <bin>/lib) 匯入。
 """
@@ -84,6 +87,25 @@ def update_pipeline_state(sess, updates, timeout=5.0):
     寫入成功回 True；等鎖逾時或寫不進時 stderr 印一行警告、不改檔、回 False（呼叫端照常繼續）。"""
     if not isinstance(updates, dict):
         raise TypeError("updates 必須是 dict")
+
+    def merge(data):
+        for k, v in updates.items():
+            if k == "stages" and isinstance(v, dict):
+                stages = data.get("stages")
+                if not isinstance(stages, dict):
+                    stages = {}
+                stages.update(v)
+                data["stages"] = stages
+            else:
+                data[k] = v
+        return True
+
+    return _edit_pipeline_state(sess, merge, timeout)
+
+
+def _edit_pipeline_state(sess, edit, timeout=5.0):
+    """在 <sess>/.pipeline-state.lock 內讀 → edit(data) 就地修改 → 原子寫入；edit 回 False＝不需要寫。
+    寫入成功或不需要寫回 True；等鎖逾時或寫不進時 stderr 印一行警告、不改檔、回 False。"""
     sf = os.path.join(sess, PIPELINE_STATE)
     try:
         fd = _try_flock(os.path.join(sess, PIPELINE_LOCK), timeout)
@@ -98,22 +120,56 @@ def update_pipeline_state(sess, updates, timeout=5.0):
         data = load_json(sf, {})
         if not isinstance(data, dict):
             data = {}
-        for k, v in updates.items():
-            if k == "stages" and isinstance(v, dict):
-                stages = data.get("stages")
-                if not isinstance(stages, dict):
-                    stages = {}
-                stages.update(v)
-                data["stages"] = stages
-            else:
-                data[k] = v
-        write_json_atomic(sf, data)
+        if edit(data):
+            write_json_atomic(sf, data)
         return True
     except OSError as e:
         print(f"⚠ 寫不進 {PIPELINE_STATE}：{e}", file=sys.stderr)
         return False
     finally:
         os.close(fd)  # 關 fd 即釋放 flock
+
+
+# ── 沒有人聲（recorder-fixes sub/pipeline spec §2.2、§2.3） ────────────────────
+
+def transcript_empty(sess):
+    """錄音/transcript.segments.json 合法，而且所有文字都是空白 → True；有任何文字、缺檔或壞檔 → False。"""
+    d = load_json(os.path.join(sess, "錄音", "transcript.segments.json"))
+    segs = d.get("segments") if isinstance(d, dict) else None
+    if not isinstance(segs, list) or not all(isinstance(s, dict) for s in segs):
+        return False
+    texts = [d.get("text")] + [s.get("text") for s in segs]
+    return all(t is None or (isinstance(t, str) and not t.strip()) for t in texts)
+
+
+def diarization_empty(sess):
+    """錄音/diarization.json 的 segments 是空陣列（分離成功但沒有人聲）→ True。"""
+    d = load_json(os.path.join(sess, "錄音", "diarization.json"))
+    return isinstance(d, dict) and d.get("segments") == []
+
+
+def system_audio_silent(sess):
+    """manifest.json 的 levels.system 有資料，而且沒有任何一格大於 VAD_THRESHOLD_DB（null 視為無聲）→ True。
+    門檻固定，不看 MH_VAD_THRESHOLD_DB（design §4.2）。"""
+    m = load_json(os.path.join(sess, "錄音", "tracks", "manifest.json"))
+    lv = m.get("levels") if isinstance(m, dict) else None
+    system = lv.get("system") if isinstance(lv, dict) else None
+    return isinstance(system, list) and bool(system) and not any(_voiced(v, VAD_THRESHOLD_DB) for v in system)
+
+
+def prep_notice(sess, state, run_id):
+    """這次 prep（run_id）該寫的 notice："no_meeting_audio"、"no_speech" 或 None。
+    expect 的 stage 要全部是這次的 done。有做分離時以分離結果為準；沒做時看逐字稿是否空白，不讀場次裡留下的舊分離結果。"""
+    expect, stages = state["prep"].get("expect"), state.get("stages")
+    if not isinstance(expect, list) or not expect or not isinstance(stages, dict):
+        return None
+    for name in expect:
+        st = stages.get(name)
+        if not isinstance(st, dict) or st.get("status") != "done" or st.get("runId") != run_id:
+            return None
+    if not (diarization_empty(sess) if "diarize" in expect else transcript_empty(sess)):
+        return None
+    return "no_meeting_audio" if system_audio_silent(sess) else "no_speech"
 
 
 # ── record.defaults.json（spec §3.15、§3.16、§3.19） ──────────────────────────
@@ -472,11 +528,48 @@ def cmd_state_begin(args):
     return 0 if update_pipeline_state(sess, {"prep": prep}) else 1
 
 
+def cmd_transcript_empty(args):
+    if len(args) != 1 or not args[0]:
+        print("用法：_record_lib.py transcript-empty <場次>", file=sys.stderr)
+        return 2
+    return 0 if transcript_empty(args[0]) else 1
+
+
+def cmd_prep_notice(args):
+    if len(args) != 2 or not all(args):
+        print("用法：_record_lib.py prep-notice <場次> <runId>", file=sys.stderr)
+        return 2
+    sess, run_id = args
+    if not os.path.isdir(sess):
+        print(f"✗ 場次目錄不存在：{sess}", file=sys.stderr)
+        return 2
+    notice = None
+
+    def edit(state):
+        nonlocal notice
+        prep = state.get("prep")
+        if not isinstance(prep, dict) or prep.get("runId") != run_id:
+            return False      # 別次 prep 的紀錄，不動
+        notice = prep_notice(sess, state, run_id)
+        if notice is None:
+            return prep.pop("notice", None) is not None
+        prep["notice"] = notice
+        return True
+
+    if not _edit_pipeline_state(sess, edit):
+        return 1
+    if notice:
+        print(notice)
+    return 0
+
+
 def main(argv):
-    cmds = {"clip": cmd_clip, "sync": cmd_sync, "state-set": cmd_state_set, "state-begin": cmd_state_begin}
+    cmds = {"clip": cmd_clip, "sync": cmd_sync, "state-set": cmd_state_set, "state-begin": cmd_state_begin,
+            "transcript-empty": cmd_transcript_empty, "prep-notice": cmd_prep_notice}
     if not argv or argv[0] not in cmds:
         print("用法：_record_lib.py clip <錄音目錄> | sync [off|reported|calibrated]"
-              " | state-set <場次> <stage> <status> [--run-id ID] | state-begin <場次> <runId> <stage>…",
+              " | state-set <場次> <stage> <status> [--run-id ID] | state-begin <場次> <runId> <stage>…"
+              " | transcript-empty <場次> | prep-notice <場次> <runId>",
               file=sys.stderr)
         return 2
     return cmds[argv[0]](argv[1:])

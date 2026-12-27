@@ -41,21 +41,33 @@ extension RecordingSession {
     /// 每 0.5 秒由主機時鐘收斂一次時段；沒有緩衝的時段為 -∞（寫 null），再餵靜音偵測。
     /// 平時延後 0.3 秒收斂（音訊緩衝送達比 PTS 晚幾十毫秒，太早收斂會把有聲音的時段誤記成空的）；停止時收到底。
     func closeLevels(final: Bool = false) {
+        noticeSleep()       // 醒後沒有任何 sample 時，靠這個計時器發現睡眠（recorder-fixes C-4.1.9）
+        releaseHeldAudio(expiredAt: hostSeconds())      // 醒後只來幾個聲音就停了（C-4.1.21）
         let t = final ? now() : now() - 0.3
         let feed = detectorFeed(paused: gate.paused, micMuted: micMuted)
         for p in sysPeak.close(upTo: t) {
             manifest.levels.system.append(round1OrNil(p))
-            if feed.systemSilence, sysSilence.feed(t: Double(manifest.levels.system.count) * 0.5, dbfs: p) {
-                warn(.silenceSystem, "系統聲音已連續 15 秒幾乎沒有聲音（低於 -60 dBFS）：檢查會議 app 的輸出與音量")
-            }
+            if feed.systemSilence { silenceChanged(sysSilence.feed(dbfs: p), kind: .silenceSystem, source: .system) }
         }
         for p in micPeak.close(upTo: t) {
             manifest.levels.mic.append(round1OrNil(p))
-            if feed.micSilence, micSilence.feed(t: Double(manifest.levels.mic.count) * 0.5, dbfs: p) {
-                warn(.silenceMic, "麥克風已連續 15 秒幾乎沒有聲音（低於 -60 dBFS）：檢查麥克風是否被拔掉或靜音")
-            }
+            if feed.micSilence { silenceChanged(micSilence.feed(dbfs: p), kind: .silenceMic, source: .mic) }
         }
         if !final { updateRecentLevels() }
+    }
+
+    /// 無聲告警與解除（recorder-fixes C-4.5.5）：聲音恢復時，把同一種還沒解除的告警標上解除時刻。
+    func silenceChanged(_ change: SilenceTransition, kind: WarningKind, source: AudioSource) {
+        switch change {
+        case .none:
+            break
+        case .alert:
+            warn(kind, silenceAlertMessage(source: source))
+        case .cleared:
+            let t = round3(now())
+            log.line("● \(source == .system ? "系統聲音" : "麥克風")恢復，解除無聲告警")
+            status.update { $0.warnings = clearingWarnings($0.warnings, kind: kind, at: t) }
+        }
     }
 
     /// 收音指示（spec §3.10）：各路最後 6 個 0.5 秒時段的最大值；靜音中 mic 為 null；暫停中沒有此鍵；每秒最多寫一次。

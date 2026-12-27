@@ -300,7 +300,7 @@ func applyBackgroundFinalize(_ m: MenuBarModel, status: RecordStatus?, jobs: [Ba
         var head = "背景收尾中…"
         if let st = status, st.runId == shown.runId, m.appearance == .finalizing,
            st.phase == .stopping || st.phase == .finalizing {
-            let k = st.warnings.filter { $0.kind.isAlert }.count
+            let k = activeAlerts(st.warnings).count
             if k > 0 { head = "背景收尾中…（告警 \(k) 則）" }
         }
         var line = "\(head)・\(name)"

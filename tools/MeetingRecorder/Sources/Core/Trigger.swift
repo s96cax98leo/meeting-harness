@@ -109,7 +109,7 @@ func menuBarModel(status: RecordStatus?, pidAlive: Bool, now: Date) -> MenuBarMo
         return model(.warning, "上一場錄製異常中止，請執行 meeting record finish 收尾",
                      start: true, stop: false, open: true, appearance: .failed)
     }
-    let alerts = st.warnings.filter { $0.kind.isAlert }
+    let alerts = activeAlerts(st.warnings)   // 只看還沒解除的告警（recorder-fixes app spec C3-1–C3-3）
     if st.phase == .stopping || st.phase == .finalizing, !alerts.isEmpty {   // M6a（D17）：告警數不去重
         return model(.recording, "收尾中…（告警 \(alerts.count) 則）", start: false, stop: false, open: true,
                      appearance: .finalizing)
@@ -152,6 +152,50 @@ func menuBarModel(status: RecordStatus?, pidAlive: Bool, now: Date) -> MenuBarMo
                             appearance: isMuted ? .recordingMuted : .recording))
     default:                  // M10：stopping、finalizing
         return model(.recording, "收尾中…", start: false, stop: false, open: true, appearance: .finalizing)
+    }
+}
+
+/// 最新一則（t 最大）還沒解除的告警訊息；沒有 → nil。告警列、toolTip 與 VoiceOver 共用
+/// （spec §4.38.7；recorder-fixes app spec C3-4）。
+func latestAlertMessage(_ st: RecordStatus?) -> String? {
+    activeAlerts(st?.warnings ?? []).max(by: { $0.t < $1.t })?.message
+}
+
+/// 浮動視窗的告警文字（recorder-fixes app spec C3-5）：原本沒有文字 → nil（不補顯示）；
+/// 沒有未解除的告警 → nil（清掉）；其餘為最新一則未解除告警的 40 字截斷。
+func hudAlertText(current: String?, warnings: [RecordWarning]) -> String? {
+    guard current != nil, let latest = activeAlerts(warnings).max(by: { $0.t < $1.t }) else { return nil }
+    return truncatedStatusTitle(latest.message, limit: 40)
+}
+
+/// 選單快照的讀取閘門（recorder-fixes app spec C3-11；adr-app-snapshot.md）：同時只讀一份，讀取中的要求合併成下一輪。
+/// token 代表「讀完並套用後才執行」的後續動作：閒置時的要求算這一輪，讀取中的要求算下一輪。
+struct RefreshGate {
+    private var reading = false
+    private var requestedAgain = false
+    private var current: [Int] = []
+    private var next: [Int] = []
+
+    /// true＝呼叫端現在開始讀；false＝已經在讀，記到下一輪。
+    mutating func request(token: Int? = nil) -> Bool {
+        guard reading else {
+            reading = true
+            current = token.map { [$0] } ?? []
+            return true
+        }
+        requestedAgain = true
+        if let token { next.append(token) }
+        return false
+    }
+
+    /// 這一輪讀完。tokens＝這一輪可以執行的後續動作；again == true 時下一輪視為已開始，呼叫端直接去讀，不必再 request()。
+    mutating func finish() -> (tokens: [Int], again: Bool) {
+        let done = (tokens: current, again: requestedAgain)
+        current = next
+        next = []
+        reading = requestedAgain
+        requestedAgain = false
+        return done
     }
 }
 

@@ -16,6 +16,26 @@ extension MenuBarController {
         ])
     }
 
+    /// 共用狀態檔與每場狀態檔都交給它：本次執行看過進行中的場次完成時，發一次完成（或捨棄）通知（spec §4.23.3、§4.54.5）
+    func trackCompletion(_ st: RecordStatus?) {
+        guard let st else { return }
+        switch st.phase {
+        case .recording, .stopping, .finalizing:
+            seenInProgress.insert(st.runId)
+        case .done where st.code == 0 && seenInProgress.contains(st.runId) && !completionPosted.contains(st.runId):
+            completionPosted.insert(st.runId)
+            if st.discarded == true {
+                // 捨棄成功（spec §4.42.3）：場次已移到垃圾桶，不記 lastSession、不給「在 Finder 顯示」
+                postDiscarded(st)
+            } else {
+                if !st.session.isEmpty { prefsStore.update { $0.lastSession = st.session } }
+                postCompletion(st)
+            }
+        default:
+            break
+        }
+    }
+
     /// 與錄製實例的完成通知同一個識別碼（取代它），另加 category 與「在 Finder 顯示」動作（spec §4.23.3）
     func postCompletion(_ st: RecordStatus) {
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -65,9 +85,11 @@ extension MenuBarController {
             switch response.actionIdentifier {
             case meetingDetectStartActionID:
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.refresh()
-                    if self.model.canStart { self.startRecording() }
+                    // 等「按下之後才讀」的快照套用完再判斷：已經在錄製中就不開錄（recorder-fixes app spec C3-13）
+                    self?.refresh(then: { [weak self] in
+                        guard let self, self.model.canStart else { return }
+                        self.startRecording()
+                    })
                 }
             case meetingDetectDismissActionID:
                 DispatchQueue.main.async { [weak self] in self?.meetingDetector?.dismissCurrentEpisode() }

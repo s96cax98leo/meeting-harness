@@ -193,14 +193,20 @@ def pause_length_before(events, resume_t):
     return 0.0
 
 
-def boundary_gaps(used, events):
+def boundary_gaps(segments, events):
     """spec §3.2＋§3.11：g_k＝startedAt_{k+1} − startedAt_k − audioDuration_k；暫停邊界（有 resume.t 與
-    startedAt_{k+1} 相差 < 0.5 秒）再扣掉該次暫停長度。"""
+    startedAt_{k+1} 相差 < 0.5 秒）再扣掉該次暫停長度。
+    segments 是 manifest 的完整清單，只算原本相鄰的段落：第 k 段沒有聲音長度時不產生 k→k+1，
+    也不把它前後兩段當成相鄰（recorder-fixes C-4.1.14；與 e2e_check.py 的 c_gap 一致）。"""
     resumes = [num(e.get("t")) for e in events if e.get("kind") == "resume" and num(e.get("t")) is not None]
     gaps = []
-    for k in range(len(used) - 1):
-        nxt = used[k + 1]["startedAt"]
-        g = nxt - used[k]["startedAt"] - used[k]["audioDuration"]
+    for a, b in zip(segments, segments[1:]):
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            continue
+        cur, dur, nxt = num(a.get("startedAt")), num(a.get("audioDuration")), num(b.get("startedAt"))
+        if cur is None or dur is None or nxt is None:
+            continue
+        g = nxt - cur - dur
         near = [r for r in resumes if abs(r - nxt) < 0.5]
         if near:
             r = min(near, key=lambda x: abs(x - nxt))
@@ -272,10 +278,8 @@ def write_manifest(manifest_path, manifest, tracks, ads, canvas, bitrate):
     for s in segments:
         if isinstance(s, dict) and s.get("file") in ads:
             s["audioDuration"] = round(ads[s["file"]], 3) if ads[s["file"]] is not None else None
-    used = [s for s in segments if isinstance(s, dict) and s.get("file") in ads
-            and num(s.get("startedAt")) is not None and s.get("audioDuration") is not None]
     pevents = pause_events_of(tracks)
-    gaps = boundary_gaps(used, pevents)
+    gaps = boundary_gaps(segments, pevents)
     wall = num(segments[-1].get("finishedAt")) if segments and isinstance(segments[-1], dict) else None
     if wall is None:
         wall = round(sum(a for a in ads.values() if a), 3)

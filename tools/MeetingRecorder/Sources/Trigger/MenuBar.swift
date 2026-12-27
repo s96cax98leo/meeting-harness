@@ -1,5 +1,5 @@
 // Trigger/MenuBar.swift —— menu bar 常駐實例（design §8、§8.2；spec §3.4.1、§4.11、§4.20、§4.21、§4.23）
-// 只做 AppKit 接線：每秒讀 record.status.json 與 kill -0，交給 Core 的 menuBarModel 算圖示、計時、狀態列與選單可用性。
+// 只做 AppKit 接線：每秒在背景讀一份快照（Trigger/MenuBarSnapshot.swift），交給 Core 的 menuBarModel 算圖示、計時、狀態列與選單可用性。
 // R3（spec §4.38、§4.39、§4.27.4）：選單列＝U1-C 錄製膠囊（8 種外觀自繪，顏色一律取自 Core 的 menuBarCapsuleStyle）；
 //   toolTip／VoiceOver＝menuBarAccessibilityLabel；停止前先 stopTargetDecision；新告警發分級通知（notificationPolicy）。
 // R3（spec §4.41；U6-A；ADR adr-r3-menu-stages.md）：選單依階段整份換掉——menuStage 決定階段，menuGroups(stage:) 決定
@@ -80,8 +80,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
     /// 暫停、麥克風靜音、加標記的去抖（同一動作 1 秒內只算一次；spec §4.20.7）
     private var debouncer = TriggerDebouncer(interval: 1.0)
     /// 本次執行期間看過處於進行中（recording／stopping／finalizing）的 runId（spec §4.23.3）
-    private var seenInProgress = Set<String>()
-    private var completionPosted = Set<String>()
+    var seenInProgress = Set<String>()
+    var completionPosted = Set<String>()
     /// 本次 menu bar 程序已排過前處理的 runId（spec §3.26、§4.54.5；修正輪 B1）
     private var autoPrepEnqueued = Set<String>()
     /// 選單列圖示是否被瀏海擋住或被系統藏起來（錄製中每 obscuredCheckSeconds 檢查一次；nil＝這次錄製還沒檢查過；
@@ -106,8 +106,16 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
     /// 新告警通知（spec §4.39.2、§4.39.3）：上一次看到的 warnings 與它屬於哪一場
     private var alertRunId: String?
     private var seenWarnings: [RecordWarning] = []
-    /// 選單列深淺色切換時立即重畫膠囊（不等下一秒的 refresh）
+    /// 選單列深淺色切換時重畫膠囊（不等下一秒的 refresh；經 appearanceDebouncer 去抖）
     private var appearanceObservation: NSKeyValueObservation?
+    private var appearanceDebouncer = TriggerDebouncer(interval: appearanceRedrawMinInterval)
+    /// 上次設給按鈕的圖與文字；沒變就不再設（見 updateButton）
+    private var shownIconKey: MenuBarIconKey?
+    private var shownIconLabel: String?
+    /// 背景讀檔（Trigger/MenuBarSnapshot.swift）與最近一次套用的快照（nil＝第一份還沒讀完）
+    private lazy var snapshots = MenuSnapshotReader(home: home, apply: { [weak self] in self?.refresh($0) })
+    private(set) var latestSnapshot: MenuSnapshot?
+    var snapshotSettings: MenuBarSettings { latestSnapshot?.settings ?? MenuBarSettings() }
 
     init(home: URL) {
         self.home = home
@@ -159,7 +167,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         item.autosaveName = "MeetingRecorderStatusItem"
         // 深色／淺色、增加對比、減少透明度改變時重畫膠囊（spec §4.38.3）
         appearanceObservation = item.button?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.redrawButton() }
+            DispatchQueue.main.async { self?.appearanceChanged() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
@@ -167,6 +175,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         setupNotifications()
         // meeting-speed spec §4.16.2：啟動時檢查一次上次錄製是否異常中止（只發通知，按「收尾」才跑 finish）
         abnormalStop.checkOnLaunch()
+        updateButton(model)     // 第一份快照讀完之前先畫待機圖示
         refresh()
         // 加進 .common mode：選單展開時 run loop 在 event tracking mode，只排在 .default 的 timer 不會觸發（spec §4.11.9）
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
@@ -198,8 +207,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         }
         // F3 會議偵測（spec §4.44.2）：每 meetingDetectPollSeconds 輪詢；設定關掉或錄製中不提示
         let detector = MeetingDetector(home: home, enabled: { [weak self] in
-            guard let self else { return false }
-            return loadMenuBarSettings(home: self.home).meetingDetect
+            self?.latestSnapshot?.settings.meetingDetect == true    // 還沒有快照＝視為關閉
         }, recordingInProgress: { [weak self] in
             guard let self else { return false }
             return self.model.canStop || menuStage(self.model) == .recording || menuStage(self.model) == .finalizing
@@ -233,30 +241,35 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         }
     }
 
-    /// 選單展開期間每 levelMeterRefreshSeconds（0.5 秒）重讀狀態檔、更新音量條（spec §4.41.4）；
+    /// 選單展開期間每 levelMeterRefreshSeconds（0.5 秒）更新一次，音量條才跟得上（spec §4.41.4）；
     /// 加進 .common mode，選單展開（event tracking mode）時照常觸發
     private func startMeterTimer() {
         meterTimer?.invalidate()
         let t = Timer(timeInterval: levelMeterRefreshSeconds, repeats: true) { [weak self] _ in
             guard let self, !self.levelItem.isHidden else { return }
-            let st = readStatus(self.statusURL)
-            self.levelMeter.update(system: st?.recentLevels?.system, mic: st?.recentLevels?.mic, muted: self.model.micMuted)
+            self.refresh()
         }
         RunLoop.main.add(t, forMode: .common)
         meterTimer = t
     }
 
-    func refresh() {
-        let raw = readStatus(statusURL)
+    /// 例行更新不在主執行緒讀檔（adr-app-snapshot.md）：沒帶快照＝請讀取器在背景讀，讀完再帶快照呼叫一次；帶快照＝更新畫面。
+    /// 所以 refresh() 回來時 model、status 還沒更新；要用最新結果的動作放在 then（等這次要求之後才讀的快照套用完）。
+    func refresh(_ snapshot: MenuSnapshot? = nil, then: (() -> Void)? = nil) {
+        guard let snapshot else {
+            snapshots.request(jobs: { [home] in loadBackgroundJobs(home: home) }, then: then)
+            return
+        }
+        latestSnapshot = snapshot
+        let raw = snapshot.status
         var st = raw
-        let pid = st?.pid ?? readPid(pidURL) ?? 0
-        let alive = pidAlive(pid)
         // R3x（spec §4.54.4、§4.54.5）：每場狀態檔 <home>/finalizing/*.status.json；完成通知與自動前處理
         // 對共用狀態檔與每一個每場狀態檔都看（同一 runId 只發一次、只排一次）
-        let jobs = loadBackgroundJobs(home: home)
+        let jobs = snapshot.jobs
+        abnormalStop.observe(raw, session: snapshot.abnormal, seq: snapshot.seq)
         trackCompletion(raw)
         for job in jobs { trackCompletion(job.status) }
-        enqueueAutoPrep([raw].compactMap { $0 } + jobs.map { $0.status })
+        enqueueAutoPrep([raw].compactMap { $0 } + jobs.map { $0.status }, prefs: snapshot.prefs)
         scheduleFirstObscuredCheck(raw)
         // 點下「停止錄製」後立即顯示「收尾中…」，不等錄製實例寫出 stopping（spec §4.11.7）
         if var s = st, s.runId == stopRequestedRunId, s.phase == .recording {
@@ -265,7 +278,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         }
         status = st
         // 背景收尾（spec §4.54.1、§6 第 155、157 條）：menuBarModel 不變，結果再疊上每場狀態檔
-        let base = menuBarModel(status: st, pidAlive: alive, now: Date())
+        let base = menuBarModel(status: st, pidAlive: snapshot.pidAlive, now: Date())
         let m = applyBackgroundFinalize(base, status: raw, jobs: jobs)
         model = m
         updateButton(m)
@@ -282,7 +295,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
             var visible = shown.contains(id)
             switch id {
             case .levels: visible = visible && levelsShown        // 資訊列：有值才顯示
-            case .alert: visible = visible && alertText != nil    // 有告警類 warning 才顯示
+            case .alert: visible = visible && alertText != nil    // 有還沒解除的告警才顯示
             default: break
             }
             menuItem(id).isHidden = !visible
@@ -309,13 +322,13 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         // 失敗類的完整訊息（停止原因、補救指令）狀態列放不下：可複製，或開失敗詳情小視窗（設計審查 N-1、§4.41.5）
         detailItem.toolTip = m.detailText
         failureDetailItem.isEnabled = stage == .failed
-        let ready = startReady()
+        let ready = snapshot.hasHarness
         startItem.isEnabled = m.canStart && ready
         // 「開始錄製（用上次的設定）」：最近一次載入的視窗清單恰有一個 ★ 時改「開始錄製：<app 名稱>」（§4.41.3）
         startItem.title = starredAppName.map { "開始錄製：\($0)" } ?? "開始錄製（用上次的設定）"
         windowsItem.isEnabled = m.canStart && ready
         saveToItem.isEnabled = ready
-        let root = effectiveRoot()
+        let root = snapshot.root
         saveToItem.title = root.map { "存到：\(($0 as NSString).lastPathComponent)" } ?? "存到"
         saveToItem.toolTip = root
         pauseItem.title = m.paused ? "繼續錄製" : "暫停錄製"
@@ -335,7 +348,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         // 顯示錄製小窗：只在 HUD 可能顯示的外觀有效；已顯示時灰掉
         showHUDItem.isEnabled = hudEligible(m) && !hud.isShown
         openItem.isEnabled = m.canOpenSession
-        lastItem.isEnabled = lastSessionPath() != nil
+        lastItem.isEnabled = lastSession(snapshot.prefs) != nil
+        then?()
     }
 
     /// MenuItemID → 選單項
@@ -381,32 +395,42 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         let label = menuBarAccessibilityLabel(appearance: m.appearance, alertBadge: m.alertBadge, spoken: m.spokenDuration,
                                               alertText: latestAlertMessage(status), status: m.statusLine)
         let dark = isDarkAppearance(button.effectiveAppearance)
-        let workspace = NSWorkspace.shared
-        let settings = loadMenuBarSettings(home: home)
-        let image: NSImage?
-        if let capsule = capsuleImage(m, dark: dark,
-                                      increaseContrast: workspace.accessibilityDisplayShouldIncreaseContrast,
-                                      reduceTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
-                                      showTimer: settings.showTimer) {
-            image = capsule
-        } else {
-            // 待機的 MenuBarState 是 .idle，symbolName 就是 "record.circle"（R2 的對映保留，§6 第 128、129 條）
-            let symbol = m.state == .idle ? m.symbolName : "record.circle"
-            let idle = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-            idle?.isTemplate = true     // 待機跟系統選單列上色（淺色、深色、增加對比都由系統處理）
-            image = idle
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let showTimer = snapshotSettings.showTimer
+        // 圖的長相沒變就不設圖：設圖會觸發外觀監聽，每次都設會變成重畫迴圈（adr-app-icon-redraw.md）
+        let key = menuBarIconKey(m, dark: dark, increaseContrast: contrast, reduceTransparency: reduce, showTimer: showTimer)
+        if key != shownIconKey {
+            shownIconKey = key
+            var image = capsuleImage(m, dark: dark, increaseContrast: contrast, reduceTransparency: reduce, showTimer: showTimer)
+            if image == nil {
+                // 待機的 MenuBarState 是 .idle，symbolName 就是 "record.circle"（R2 的對映保留，§6 第 128、129 條）
+                let symbol = m.state == .idle ? m.symbolName : "record.circle"
+                image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+                image?.isTemplate = true     // 待機跟系統選單列上色（淺色、深色、增加對比都由系統處理）
+            }
+            image?.accessibilityDescription = label
+            button.image = image
+            button.imagePosition = .imageOnly
+            button.attributedTitle = NSAttributedString(string: "")
         }
-        image?.accessibilityDescription = label
-        button.image = image
-        button.imagePosition = .imageOnly
-        button.attributedTitle = NSAttributedString(string: "")
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
+        if label != shownIconLabel {
+            shownIconLabel = label
+            button.image?.accessibilityDescription = label
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
     }
 
     /// 只重畫圖示（外觀或輔助使用設定改變時）
     private func redrawButton() {
         updateButton(model)
+    }
+
+    /// 外觀監聽觸發的重畫：0.5 秒內只做一次，被略過的由每秒的 refresh 補上
+    private func appearanceChanged() {
+        guard appearanceDebouncer.accept("appearance", at: ProcessInfo.processInfo.systemUptime) else { return }
+        redrawButton()
     }
 
     /// 錄製膠囊（U1-C；spec §4.38.3、§4.38.5、design-r3/README.md §2）。待機回 nil（改用 template symbol）。
@@ -541,7 +565,15 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         try? p.run()
     }
 
+    /// 第一份快照套用之前 model 只是待機的初始值，不能拿來決定開錄：等快照後再判斷（recorder-fixes app spec C3-15）
     @objc func startRecording() {
+        guard latestSnapshot != nil else {
+            refresh(then: { [weak self] in
+                guard let self, self.model.canStart else { return }
+                self.startRecording()
+            })
+            return
+        }
         guard model.canStart, startReady(), acceptStart() else { return }
         openSelf(["quick-start", "--home", home.path])
     }
@@ -559,12 +591,6 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
     }
 
     // MARK: - 錄其他視窗（spec §4.21.4）
-
-    private func placeholder(_ title: String) -> NSMenuItem {
-        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        i.isEnabled = false
-        return i
-    }
 
     /// 以 open -n -a 自己帶 windows --json 取清單（menu bar 程序本身不呼叫 SCK、不跳 Apple Events 授權框）
     private func loadWindowList() {
@@ -586,7 +612,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
                 t.invalidate()
                 try? FileManager.default.removeItem(at: out)
                 self.windowsMenu.removeAllItems()
-                self.windowsMenu.addItem(self.placeholder("取不到視窗清單"))
+                self.windowsMenu.addItem(placeholder("取不到視窗清單"))
             }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -614,7 +640,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
     }
 
     @objc private func recordWindow(_ sender: NSMenuItem) {
-        guard let w = sender.representedObject as? WindowChoice, model.canStart, startReady(), acceptStart() else { return }
+        guard latestSnapshot != nil, let w = sender.representedObject as? WindowChoice,
+              model.canStart, startReady(), acceptStart() else { return }
         var args = ["quick-start", "--home", home.path, "--window", String(w.windowID),
                     "--window-bundle", w.bundleID, "--window-title", w.title]
         if let r = prefsStore.current.root, !r.isEmpty { args += ["--root", r] }
@@ -678,13 +705,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
     func notify(title: String, body: String, kind: NotificationKind, runId: String? = nil) {
         let log = Logger(path: logURL.path, append: true)
         let policy = notificationPolicy(kind: kind, runId: runId,
-                                        timeSensitiveAllowed: loadMenuBarSettings(home: home).timeSensitiveAlerts)
+                                        timeSensitiveAllowed: snapshotSettings.timeSensitiveAlerts)
         DispatchQueue.global(qos: .utility).async { Notifier.post(title: title, body: body, log: log, policy: policy) }
-    }
-
-    /// 停止路徑提早 return 前記一行（spec §4.10.3；內容由 Core stopPathLogLine 格式化）
-    func logStopSkip(_ line: String) {
-        Logger(path: logURL.path, append: true).line("\(isoNow()) \(line)")
     }
 
     /// 錄製中出現新告警時發一則通知（spec §4.39.2、§4.39.3）。第一次看到某一場時只記下當下的 warnings、不補發
@@ -699,7 +721,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         let fresh = newAlertWarnings(previous: seenWarnings, current: st.warnings)
         seenWarnings = st.warnings
         guard st.phase == .recording, let latest = fresh.max(by: { $0.t < $1.t }) else { return }
-        hud.newAlert(message: latest.message)   // HUD 顯示中才自動展開 8 秒（§4.40.7）
+        // HUD 顯示中才自動展開 8 秒（§4.40.7）；讀到時就已解除的只發通知、不展開
+        if let active = activeAlerts(fresh).max(by: { $0.t < $1.t }) { hud.newAlert(message: active.message) }
         let more = fresh.count > 1 ? "（另有 \(fresh.count - 1) 則新告警）" : ""
         notify(title: "MeetingRecorder 錄製中有告警", body: alertNotificationBody(latest.kind) + more,
                kind: .alertWarning, runId: st.runId)
@@ -742,6 +765,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
             return
         }
         stopRequestedRunId = current?.runId
+        if let latestSnapshot { refresh(latestSnapshot) }   // 不等讀檔，立刻顯示收尾中、不能再按停止
         refresh()
     }
 
@@ -882,8 +906,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
         guard let obscured = statusIconObscuredNow() else { return }
         let previous = iconObscured
         iconObscured = obscured
-        let mode = loadMenuBarSettings(home: home).hudMode
-        switch obscuredAction(previous: previous, current: obscured, mode: mode, recording: true) {
+        switch obscuredAction(previous: previous, current: obscured, mode: snapshotSettings.hudMode, recording: true) {
         case .showHUD:
             Logger(path: logURL.path, append: true)
                 .line("\(isoNow()) 選單列圖示看不到（x \(Int(frame.minX))–\(Int(frame.maxX))、visible \(visible)）：顯示錄製小窗")
@@ -912,33 +935,13 @@ final class MenuBarController: NSObject, NSMenuDelegate, UNUserNotificationCente
                                   notchMinX: notchMinX, notchMaxX: notchMaxX)
     }
 
-    private func trackCompletion(_ st: RecordStatus?) {
-        guard let st else { return }
-        switch st.phase {
-        case .recording, .stopping, .finalizing:
-            seenInProgress.insert(st.runId)
-        case .done where st.code == 0 && seenInProgress.contains(st.runId) && !completionPosted.contains(st.runId):
-            completionPosted.insert(st.runId)
-            if st.discarded == true {
-                // 捨棄成功（spec §4.42.3）：場次已移到垃圾桶，不記 lastSession、不給「在 Finder 顯示」
-                postDiscarded(st)
-            } else {
-                if !st.session.isEmpty { prefsStore.update { $0.lastSession = st.session } }
-                postCompletion(st)
-            }
-        default:
-            break
-        }
-    }
-
     /// 自動前處理（spec §4.23.1、§4.54.5、§6 第 150 條；修正輪 B1）：statuses＝共用狀態檔＋每一個每場狀態檔。
     /// 去重交給 Core 的 autoPrepCandidates（本程序已排過的 runId 集合 autoPrepEnqueued）；
     /// lastAutoPrepRunId 照舊寫入（啟動前先記），保留跨重啟語意。一次只跑一個、其餘排隊由 AutoPrepRunner 負責。
     /// meeting-speed（spec §4.2.9、§4.2.10）：先看 autoPrepPick 的 `.early`（收尾中、音訊已就緒就排），
     /// 同一 runId 排過之後 autoPrepEnqueued 與 lastAutoPrepRunId 都擋得住，`.done` 不會再排一次；
     /// 沒排過 `.early` 的場次照舊由 autoPrepCandidates 在 `.done` 時排（與 autoPrepPick 的 `.done` 同一份 shouldAutoPrep 判準）。
-    private func enqueueAutoPrep(_ statuses: [RecordStatus]) {
-        let prefs = prefsStore.current
+    private func enqueueAutoPrep(_ statuses: [RecordStatus], prefs: MenuBarPrefs) {
         var looked = Set<String>()
         for st in statuses where looked.insert(st.runId).inserted && st.runId != prefs.lastAutoPrepRunId {
             guard case let .early(session, runId)? = autoPrepPick(autoPrep: prefs.autoPrep, status: st,

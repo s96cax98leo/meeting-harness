@@ -2,6 +2,7 @@
 # transcribe.sh <audio_file> <out_markdown> [language]
 # 本機轉錄（Apple Silicon）：zh 預設 Breeze-ASR-25（mlx-whisper），失敗退回 whisper-large-v3，再退回 openai-whisper medium。
 # 冪等：若 out_markdown 已存在且非空則跳過。raw 不轉字形；正體版另存 transcript.md（spec §4.6.6）。
+# 結束碼：0 完成（包含引擎成功但沒有人聲、沒有文字）、2 找不到音檔、3 所有引擎都失敗、4 段落檔有文字但逐字稿是空的。
 set -euo pipefail
 
 AUDIO="${1:?usage: transcribe.sh <audio> <out.md> [lang]}"
@@ -139,11 +140,28 @@ run_engine() { # <名稱> <指令…>
   rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
   return 1
 }
+# 用哪一支 mlx_whisper 由 _asr_env.py 決定（recorder-fixes ADR adr-rf-asr-env.md）：PATH 最前面是包裝程式就照用，
+# 否則用轉錄環境的，都沒有才用 PATH 上的。不是包裝程式時排除 PYTHONPATH 與使用者 site-packages，全域套件變動才不會弄壞轉錄。
+MLX_CLI=""; MLX_ENV=()
+resolve_mlx() {
+  local info src
+  info="$(python3 "$HARNESS_ROOT/bin/lib/_asr_env.py" cli --json)" || true   # 回 3（都沒有）時也會印 JSON
+  if info="$(python3 -c 'import json, sys
+d = json.loads(sys.argv[1])
+print(d["source"] or "none", d["path"] or "", sep="\n")' "$info" 2>/dev/null)"; then
+    src="${info%%$'\n'*}"
+    if [[ "$src" != "none" ]]; then MLX_CLI="${info#*$'\n'}"; fi
+  else
+    echo "[transcribe] WARN: _asr_env.py 執行失敗，改用 PATH 上的 mlx_whisper" >&2
+    src="system"; MLX_CLI="$(command -v mlx_whisper || true)"
+  fi
+  if [[ "$src" != "wrapper" ]]; then MLX_ENV=(env -u PYTHONPATH -u PYTHONHOME PYTHONNOUSERSITE=1); fi
+}
 mlx_cmd() { # <model>
   # --condition-on-previous-text False：關鍵防迴圈（講座有停頓/掌聲易觸發 whisper 重複迴圈）
   # 壓縮比門檻參數已移除（spec §4.29.4）：mlx_whisper CLI 只用單一溫度解碼、不做溫度回退，
   # 那個門檻不會觸發重解碼，帶了也沒有作用；疑似迴圈的段落由下方的重複偵測標記。
-  mlx_whisper "$AUDIO" \
+  ${MLX_ENV[@]+"${MLX_ENV[@]}"} "$MLX_CLI" "$AUDIO" \
     --model "$1" \
     --language "$LANG_CODE" \
     --initial-prompt "$HINT" \
@@ -154,7 +172,7 @@ mlx_cmd() { # <model>
     --verbose False
 }
 oai_cmd() {
-  whisper "$AUDIO" --model medium --language "$LANG_CODE" \
+  PYTHONNOUSERSITE=1 whisper "$AUDIO" --model medium --language "$LANG_CODE" \
     --initial_prompt "$HINT" --condition_on_previous_text False \
     --output_dir "$OUTDIR" --output_format "$OUTFMT" \
     ${OAI_CLIP[@]+"${OAI_CLIP[@]}"}
@@ -195,7 +213,8 @@ fi
 if [[ "$SEG_INPUT" -eq 0 ]]; then
   USED_MODEL="$MODEL"
   echo "[transcribe] engine=mlx-whisper model=$MODEL audio=$AUDIO (output=$OUTFMT)"
-  if command -v mlx_whisper >/dev/null 2>&1; then
+  resolve_mlx
+  if [[ -n "$MLX_CLI" ]]; then
     if ! run_engine "$MODEL" mlx_cmd "$MODEL"; then
       if [[ "$MODEL" != "$MODEL_FALLBACK" ]]; then
         echo "[transcribe] $MODEL 失敗 → 退回 $MODEL_FALLBACK" >&2
@@ -217,7 +236,20 @@ fi
 
 # 取第一個 .txt，包成 markdown（僅原始逐字稿，標點/校對交由 agent 精修）
 RAW="$(find "$OUTDIR" -name '*.txt' | head -1)"
-if [[ -z "$RAW" || ! -s "$RAW" ]]; then
+SEGJSON="$(find "$OUTDIR" -name '*.json' | head -1)"
+
+# 引擎成功、段落檔合法，但所有文字都是空白＝沒有人聲，不算失敗（recorder-fixes sub/pipeline spec P3.6）。
+# 判準只有 _record_lib.py transcript-empty 一份；它吃場次目錄，所以把段落檔放進暫存的場次結構再問。
+BLANK=0
+if [[ -n "$SEGJSON" ]]; then
+  mkdir -p "$WORKDIR/check/錄音"
+  cp "$SEGJSON" "$WORKDIR/check/錄音/transcript.segments.json"
+  if python3 "$HARNESS_ROOT/bin/lib/_record_lib.py" transcript-empty "$WORKDIR/check"; then BLANK=1; fi
+fi
+if [[ "$BLANK" -eq 1 && -z "$RAW" ]]; then
+  RAW="$OUTDIR/blank.txt"; : > "$RAW"
+fi
+if [[ -z "$RAW" ]] || [[ ! -s "$RAW" && "$BLANK" -eq 0 ]]; then
   echo "[transcribe] ERROR: no transcript produced" >&2
   exit 3
 fi
@@ -228,13 +260,13 @@ mkdir -p "$(dirname "$OUT")"
   echo
   echo "> 來源：$(basename "$AUDIO")　語言：${LANG_CODE}　模型：${USED_MODEL}"
   echo "$VAD_LINE"
+  if [[ "$BLANK" -eq 1 ]]; then echo "> 沒有偵測到人聲：引擎執行成功，但沒有轉出任何文字"; fi
   echo
   cat "$RAW"
 } > "$OUT"
 
 # 段落時間戳 JSON：一律保留（spec §4.30.4；講者分離、品質檔、VTT 用）
 SEGOUT="$(dirname "$OUT")/transcript.segments.json"
-SEGJSON="$(find "$OUTDIR" -name '*.json' | head -1)"
 if [[ -n "$SEGJSON" && -s "$SEGJSON" ]]; then
   cp "$SEGJSON" "$SEGOUT"
   echo "[transcribe] segments -> $SEGOUT"
@@ -314,7 +346,11 @@ if [[ "${INLINE_N:-1}" -ge 8 ]]; then
   echo "INLINE_REPETITION_LOOP n=${INLINE_N} sample=${INLINE_TXT}" >> "$OUT.QUALITY_WARNING"
 fi
 
-# 產物健檢：只有標頭沒有內容 → 視為失敗（否則下游會拿空稿繼續跑）
+# 產物健檢：段落檔有文字、raw 卻只有標頭 → 視為失敗（否則下游會拿空稿繼續跑）。沒有人聲不算失敗。
+if [[ "$BLANK" -eq 1 ]]; then
+  echo "[transcribe] DONE（沒有偵測到人聲，沒有文字）-> $OUT"
+  exit 0
+fi
 BODY=$(grep -cve '^[[:space:]]*$' "$RAW" || true)
 if [[ "${BODY:-0}" -eq 0 ]]; then
   echo "[transcribe] ERROR: 轉錄結果是空的（${USED_MODEL}）。已保留 ${OUT} 供檢查。" >&2

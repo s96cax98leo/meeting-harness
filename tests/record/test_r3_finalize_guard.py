@@ -53,7 +53,7 @@ def run_finalize(sb, sess, timeout=300, **env):
 
 
 def procs_mentioning(text):
-    r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True)
+    r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, encoding="utf-8", errors="replace")
     return [ln for ln in r.stdout.splitlines() if text in ln and "ps -axo" not in ln]
 
 

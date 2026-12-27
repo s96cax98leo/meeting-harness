@@ -42,6 +42,26 @@ let mrtMSCoreTests: [MRTCase] = [
     ("testMSAbnormalStopNotWhenNoPendingSegments", testMSAbnormalStopNotWhenNoPendingSegments),
     // §4.16.2
     ("testMSAbnormalStopNotification", testMSAbnormalStopNotification),
+    // ---- recorder-fixes sub/app spec §1 的 `swift:` 測試欄 ----
+    // A3
+    ("testRFIconKeyIdleIgnoresAppearance", testRFIconKeyIdleIgnoresAppearance),
+    ("testRFIconKeyChangesWithInputs", testRFIconKeyChangesWithInputs),
+    ("testRFAppearanceDebounce", testRFAppearanceDebounce),
+    // C3
+    ("testRFClearedAlertRestoresRecording", testRFClearedAlertRestoresRecording),
+    ("testRFOtherActiveAlertKeepsWarning", testRFOtherActiveAlertKeepsWarning),
+    ("testRFPausedAndFinalizingCountActiveOnly", testRFPausedAndFinalizingCountActiveOnly),
+    ("testRFLatestAlertMessageActiveOnly", testRFLatestAlertMessageActiveOnly),
+    ("testRFHudAlertText", testRFHudAlertText),
+    ("testRFClearedIsNotNewAlert", testRFClearedIsNotNewAlert),
+    ("testRFRefreshGateCoalesces", testRFRefreshGateCoalesces),
+    ("testRFRefreshGateTokens", testRFRefreshGateTokens),
+    // B2
+    ("testRFAbnormalStopRecordingGuards", testRFAbnormalStopRecordingGuards),
+    ("testRFAbnormalStopWatch", testRFAbnormalStopWatch),
+    // A4
+    ("testRFPrepNoticeParsing", testRFPrepNoticeParsing),
+    ("testRFPrepNotificationNotices", testRFPrepNotificationNotices),
 ]
 
 // MARK: - 共用夾具
@@ -481,13 +501,15 @@ func testMSAbnormalStopNotWhenAlive() throws {
                                  segmentsPending: true), nil, "pid 負數不算")
 }
 
-// §4.16.1：phase 不是 stopping → nil。
+// §4.16.1：phase 不是 stopping 也不是 recording → nil；recording → 回場次（recorder-fixes app spec B2-3、intent §5.2 第 4 項）。
 func testMSAbnormalStopNotWhenOtherPhase() throws {
-    let others: [RecordPhase] = [.preflight, .preflightFailed, .recording, .finalizing, .done, .failed]
+    let others: [RecordPhase] = [.preflight, .preflightFailed, .finalizing, .done, .failed]
     for phase in others {
         mrtEqual(abnormalStopSession(status: mrtMSStatus(phase), pidAlive: false, sessionExists: true,
                                      segmentsPending: true), nil, "phase \(phase.rawValue)")
     }
+    mrtEqual(abnormalStopSession(status: mrtMSStatus(.recording), pidAlive: false, sessionExists: true,
+                                 segmentsPending: true), mrtMSSession, "錄製中程序消失也算異常中止")
 }
 
 // §4.16.1：場次目錄不存在或 session 空 → nil。
@@ -520,4 +542,306 @@ func testMSAbnormalStopNotification() throws {
     mrtEqual(n.body, "\(mrtMSLabel)：段落還在，按「收尾」執行 meeting record finish")
     mrtExpect(!n.title.contains(mrtMSSessionName) && !n.body.contains(mrtMSSessionName), "不得含場次名")
     mrtExpect(!n.body.contains(mrtMSSession), "不得含路徑")
+}
+
+// MARK: - recorder-fixes（specs/recorder-fixes/sub/app/spec.md §1；條號見各測試註解）
+
+/// 錄製中、開錄已 5 分鐘的狀態（now＝mrtRFNow）。
+let mrtRFNow = ISO8601DateFormatter().date(from: "2026-10-21T09:35:00+08:00")!
+
+func mrtRFStatus(_ phase: RecordPhase = .recording, warnings: [RecordWarning] = [], paused: Bool = false,
+                 micMuted: Bool = false) -> RecordStatus {
+    var s = mrtMSStatus(phase)
+    s.recordingStartedAt = mrtMSStartedAt
+    s.warnings = warnings
+    s.paused = paused
+    s.micMuted = micMuted
+    if paused { s.pausedAt = "2026-10-21T09:34:00+08:00" }
+    return s
+}
+
+func mrtRFModel(_ s: RecordStatus?, after seconds: Double = 0) -> MenuBarModel {
+    menuBarModel(status: s, pidAlive: s != nil, now: mrtRFNow.addingTimeInterval(seconds))
+}
+
+func mrtRFAlert(_ t: Double, _ kind: WarningKind, _ message: String, clearedAt: Double? = nil) -> RecordWarning {
+    RecordWarning(t: t, kind: kind, message: message, clearedAt: clearedAt)
+}
+
+// A3-2：待機時深淺色、增加對比、減少透明度怎麼變，key 都不變（template 圖由系統上色）。
+func testRFIconKeyIdleIgnoresAppearance() throws {
+    let idle = mrtRFModel(nil)
+    let base = menuBarIconKey(idle, dark: false, increaseContrast: false, reduceTransparency: false, showTimer: true)
+    for dark in [false, true] {
+        for contrast in [false, true] {
+            for reduce in [false, true] {
+                let key = menuBarIconKey(idle, dark: dark, increaseContrast: contrast, reduceTransparency: reduce,
+                                         showTimer: true)
+                mrtExpect(key == base, "待機的 key 不得隨外觀改變（\(dark)、\(contrast)、\(reduce)）")
+            }
+        }
+    }
+}
+
+// A3-3：非待機時，深淺色、對比、透明度、外觀、告警標記、畫出的計時任一改變 → key 改變；showTimer 關掉時計時不影響。
+func testRFIconKeyChangesWithInputs() throws {
+    for appearance in MenuBarAppearance.allCases where appearance != MenuBarAppearance.idle {
+        var m = mrtRFModel(mrtRFStatus())
+        m.appearance = appearance
+        let base = menuBarIconKey(m, dark: false, increaseContrast: false, reduceTransparency: false, showTimer: true)
+        let same = menuBarIconKey(m, dark: false, increaseContrast: false, reduceTransparency: false, showTimer: true)
+        let dark = menuBarIconKey(m, dark: true, increaseContrast: false, reduceTransparency: false, showTimer: true)
+        let contrast = menuBarIconKey(m, dark: false, increaseContrast: true, reduceTransparency: false, showTimer: true)
+        let reduce = menuBarIconKey(m, dark: false, increaseContrast: false, reduceTransparency: true, showTimer: true)
+        mrtExpect(same == base, "\(appearance.rawValue)：輸入相同 → key 相同")
+        mrtExpect(dark != base, "\(appearance.rawValue)：深淺色改變")
+        mrtExpect(contrast != base, "\(appearance.rawValue)：增加對比改變")
+        mrtExpect(reduce != base, "\(appearance.rawValue)：減少透明度改變")
+    }
+
+    let recording = mrtRFModel(mrtRFStatus())
+    let muted = mrtRFModel(mrtRFStatus(micMuted: true))
+    let nextSecond = mrtRFModel(mrtRFStatus(), after: 1)
+    mrtExpect(recording.timerText != nextSecond.timerText, "前提：過 1 秒計時不同")
+    let shown = menuBarIconKey(recording, dark: true, increaseContrast: false, reduceTransparency: false, showTimer: true)
+    let shownMuted = menuBarIconKey(muted, dark: true, increaseContrast: false, reduceTransparency: false, showTimer: true)
+    let shownNext = menuBarIconKey(nextSecond, dark: true, increaseContrast: false, reduceTransparency: false,
+                                   showTimer: true)
+    mrtExpect(shownMuted != shown, "外觀改變（麥克風靜音）")
+    mrtExpect(shownNext != shown, "畫出的計時改變")
+    let hidden = menuBarIconKey(recording, dark: true, increaseContrast: false, reduceTransparency: false,
+                                showTimer: false)
+    let hiddenNext = menuBarIconKey(nextSecond, dark: true, increaseContrast: false, reduceTransparency: false,
+                                    showTimer: false)
+    mrtExpect(hidden == hiddenNext, "showTimer 為 false：計時改變不得重畫")
+    mrtExpect(hidden != shown, "計時由顯示改為不顯示也要重畫")
+
+    var plain = mrtRFModel(mrtRFStatus(paused: true))
+    plain.alertBadge = false
+    var badged = plain
+    badged.alertBadge = true
+    let plainKey = menuBarIconKey(plain, dark: true, increaseContrast: false, reduceTransparency: false, showTimer: true)
+    let badgedKey = menuBarIconKey(badged, dark: true, increaseContrast: false, reduceTransparency: false, showTimer: true)
+    mrtExpect(plainKey != badgedKey, "告警標記改變")
+}
+
+// A3-4：外觀監聽在 0.5 秒內重複觸發只重畫一次。
+func testRFAppearanceDebounce() throws {
+    let interval: Double = appearanceRedrawMinInterval
+    mrtNear(interval, 0.5, tol: 0, "去抖間隔")
+    var d = TriggerDebouncer(interval: interval)
+    mrtExpect(d.accept("appearance", at: 100), "第一次觸發要重畫")
+    for t in [100.0, 100.01, 100.25, 100.49] {
+        mrtExpect(!d.accept("appearance", at: t), "0.5 秒內重複觸發不重畫（\(t)）")
+    }
+    mrtExpect(d.accept("appearance", at: 100.5), "滿 0.5 秒後再觸發要重畫")
+    mrtExpect(!d.accept("appearance", at: 100.9), "由上一次重畫起算")
+}
+
+// C3-1：告警都已解除而且仍在錄製中 → 回到錄製中（靜音時為靜音外觀）。
+func testRFClearedAlertRestoresRecording() throws {
+    let cleared = [mrtRFAlert(180, .silenceSystem, "系統聲音告警", clearedAt: 200),
+                   mrtRFAlert(240, .silenceMic, "麥克風告警", clearedAt: 250)]
+    let m = mrtRFModel(mrtRFStatus(warnings: cleared))
+    mrtEqual(m.appearance, MenuBarAppearance.recording)
+    mrtEqual(m.state, MenuBarState.recording)
+    mrtExpect(m.canStop, "仍可停止")
+    mrtExpect(m.statusLine.hasPrefix("錄製中") && !m.statusLine.contains("告警"), "狀態列不得再寫告警：\(m.statusLine)")
+    let muted = mrtRFModel(mrtRFStatus(warnings: cleared, micMuted: true))
+    mrtEqual(muted.appearance, MenuBarAppearance.recordingMuted)
+    mrtEqual(muted.state, MenuBarState.recording)
+}
+
+// C3-2：還有任一則未解除 → 維持告警，狀態列用最新一則未解除的訊息。
+func testRFOtherActiveAlertKeepsWarning() throws {
+    let m = mrtRFModel(mrtRFStatus(warnings: [mrtRFAlert(100, .black, "畫面全黑"),
+                                              mrtRFAlert(180, .silenceSystem, "系統聲音告警"),
+                                              mrtRFAlert(240, .silenceMic, "麥克風告警", clearedAt: 250)]))
+    mrtEqual(m.appearance, MenuBarAppearance.recordingAlert)
+    mrtEqual(m.state, MenuBarState.warning)
+    mrtEqual(m.statusLine, "告警：系統聲音告警", "最新一則已解除，應取未解除中最新的")
+}
+
+// C3-3：暫停中、收尾中、背景收尾中的告警標記與則數只計未解除的。
+func testRFPausedAndFinalizingCountActiveOnly() throws {
+    let cleared = [mrtRFAlert(180, .silenceSystem, "系統聲音告警", clearedAt: 200),
+                   mrtRFAlert(240, .silenceMic, "麥克風告警", clearedAt: 250)]
+    let mixed = cleared + [mrtRFAlert(260, .black, "畫面全黑")]
+
+    let paused = mrtRFModel(mrtRFStatus(warnings: mixed, paused: true))
+    mrtEqual(paused.appearance, MenuBarAppearance.paused)
+    mrtExpect(paused.alertBadge, "還有未解除的告警")
+    mrtContains(paused.statusLine, "（告警 1 則）")
+    let pausedClear = mrtRFModel(mrtRFStatus(warnings: cleared, paused: true))
+    mrtExpect(!pausedClear.alertBadge, "都已解除 → 沒有角標")
+    mrtExpect(!pausedClear.statusLine.contains("告警"), "都已解除 → 不寫則數：\(pausedClear.statusLine)")
+
+    for phase in [RecordPhase.stopping, RecordPhase.finalizing] {
+        mrtEqual(mrtRFModel(mrtRFStatus(phase, warnings: mixed)).statusLine, "收尾中…（告警 1 則）", phase.rawValue)
+        mrtEqual(mrtRFModel(mrtRFStatus(phase, warnings: cleared)).statusLine, "收尾中…", phase.rawValue)
+    }
+
+    func background(_ warnings: [RecordWarning]) -> String {
+        var s = mrtRFStatus(.finalizing, warnings: warnings)
+        s.background = true
+        return applyBackgroundFinalize(mrtRFModel(s), status: s,
+                                       jobs: [BackgroundFinalizeJob(status: s, ownerAlive: true)]).statusLine
+    }
+    mrtEqual(background(mixed), "背景收尾中…（告警 1 則）・\(mrtMSSessionName)")
+    mrtEqual(background(cleared), "背景收尾中…・\(mrtMSSessionName)")
+}
+
+// C3-4：沒有未解除的告警 → latestAlertMessage 回 nil；VoiceOver 與 toolTip 不含「有告警」。
+func testRFLatestAlertMessageActiveOnly() throws {
+    func latest(_ s: RecordStatus?) -> String? { latestAlertMessage(s) }
+    mrtEqual(latest(nil), nil, "沒有狀態檔")
+    mrtEqual(latest(mrtRFStatus()), nil, "沒有告警")
+    mrtEqual(latest(mrtRFStatus(warnings: [mrtRFAlert(10, .deviceChange, "換裝置")])), nil, "紀錄類不算")
+
+    let cleared = mrtRFStatus(warnings: [mrtRFAlert(180, .silenceMic, "麥克風告警", clearedAt: 200)])
+    mrtEqual(latest(cleared), nil, "都已解除")
+    let m = mrtRFModel(cleared)
+    let label = menuBarAccessibilityLabel(appearance: m.appearance, alertBadge: m.alertBadge, spoken: m.spokenDuration,
+                                          alertText: latest(cleared), status: m.statusLine)
+    mrtExpect(!label.contains("有告警"), "toolTip 與 VoiceOver 不得含「有告警」：\(label)")
+
+    // 順序不代表新舊：取 t 最大的未解除告警
+    let mixed = mrtRFStatus(warnings: [mrtRFAlert(180, .silenceSystem, "系統聲音告警"), mrtRFAlert(100, .black, "畫面全黑"),
+                                       mrtRFAlert(240, .silenceMic, "麥克風告警", clearedAt: 250)])
+    mrtEqual(latest(mixed), "系統聲音告警")
+}
+
+// C3-5：浮動視窗的告警文字。current 為 nil → nil；沒有未解除的 → nil；其餘為最新一則未解除告警的 40 字截斷。
+func testRFHudAlertText() throws {
+    func text(_ current: String?, _ warnings: [RecordWarning]) -> String? {
+        hudAlertText(current: current, warnings: warnings)
+    }
+    let system = mrtRFAlert(180, .silenceSystem, "系統聲音告警")
+    mrtEqual(text(nil, [system]), nil, "原本沒有顯示文字就不補顯示")
+    mrtEqual(text("系統聲音告警", []), nil, "沒有告警")
+    mrtEqual(text("系統聲音告警", [mrtRFAlert(180, .silenceSystem, "系統聲音告警", clearedAt: 200)]), nil, "都已解除 → 清掉")
+    mrtEqual(text("麥克風告警", [system, mrtRFAlert(240, .silenceMic, "麥克風告警", clearedAt: 250)]), "系統聲音告警",
+             "還有其他未解除的 → 換成其中最新一則")
+    let long = String(repeating: "長", count: 50)
+    mrtEqual(text("舊文字", [mrtRFAlert(300, .black, long)]), String(repeating: "長", count: 39) + "…", "40 字截斷")
+}
+
+// C3-6：只填上 clearedAt 不是新告警；同一種解除後再次發生是新的一筆。
+func testRFClearedIsNotNewAlert() throws {
+    let before = [mrtRFAlert(180, .silenceMic, "麥克風告警")]
+    let cleared = [mrtRFAlert(180, .silenceMic, "麥克風告警", clearedAt: 200)]
+    mrtEqual(newAlertWarnings(previous: before, current: cleared), [], "只填上 clearedAt")
+    let again = mrtRFAlert(420, .silenceMic, "麥克風告警")
+    mrtEqual(newAlertWarnings(previous: cleared, current: cleared + [again]), [again], "解除後再次無聲")
+}
+
+// C3-11：讀取中再收到要求不另開讀取，完成後只再讀一輪。
+// finish() 回 again == true 時視為下一輪已開始，呼叫端直接去讀，不必再 request()。
+func testRFRefreshGateCoalesces() throws {
+    var g = RefreshGate()
+    mrtExpect(g.request(), "閒置時的要求 → 現在開始讀")
+    for _ in 0..<3 { mrtExpect(!g.request(), "讀取中 → 不另開讀取") }
+    mrtExpect(g.finish().again, "讀取中收過要求 → 再讀一輪")
+    mrtExpect(!g.finish().again, "要求多次也只再讀一輪")
+    mrtExpect(g.request(), "回到閒置 → 可以再開始讀")
+    mrtExpect(!g.finish().again, "讀取中沒有要求 → 不再讀")
+}
+
+// C3-11、C3-13：讀取中收到的後續動作要等下一輪完成才執行；每個動作只執行一次。
+func testRFRefreshGateTokens() throws {
+    var g = RefreshGate()
+    mrtExpect(g.request(token: 1), "閒置時的要求算這一輪")
+    mrtExpect(!g.request(token: 2), "讀取中")
+    mrtExpect(!g.request(), "沒帶後續動作的要求")
+    mrtExpect(!g.request(token: 3), "讀取中")
+    let first = g.finish()
+    mrtEqual(first.tokens, [1], "這一輪只執行開始讀之前要求的動作")
+    mrtExpect(first.again, "還有下一輪")
+    mrtExpect(!g.request(token: 4), "第二輪讀取中")
+    let second = g.finish()
+    mrtEqual(second.tokens, [2, 3], "第一輪讀取中的要求在第二輪完成後執行，順序不變")
+    mrtExpect(second.again, "第二輪讀取中又有要求")
+    let third = g.finish()
+    mrtEqual(third.tokens, [4])
+    mrtExpect(!third.again, "沒有新的要求")
+    mrtExpect(g.request(), "回到閒置")
+    let last = g.finish()
+    mrtExpect(last.tokens.isEmpty, "執行過的動作不得再執行")
+    mrtExpect(!last.again, "沒有新的要求")
+}
+
+// B2-1、B2-3：錄製中只有程序已不在、場次存在、段落待收尾才算異常中止（正常錄製中不得誤報）。
+func testRFAbnormalStopRecordingGuards() throws {
+    let s = mrtMSStatus(.recording)
+    mrtEqual(abnormalStopSession(status: s, pidAlive: true, sessionExists: true, segmentsPending: true), nil, "正常錄製中")
+    mrtEqual(abnormalStopSession(status: s, pidAlive: false, sessionExists: false, segmentsPending: true), nil, "場次不存在")
+    mrtEqual(abnormalStopSession(status: s, pidAlive: false, sessionExists: true, segmentsPending: false), nil, "已收尾")
+}
+
+// B2-4、C3-14：連續兩份 seq 不同的快照都判定同一 runId 才通知；同一 runId 只通知一次；啟動檢查已通知的不再通知。
+func testRFAbnormalStopWatch() throws {
+    var w = AbnormalStopWatch()
+    mrtExpect(!w.observe(runId: "A", seq: 1), "第一份不通知")
+    mrtExpect(!w.observe(runId: "A", seq: 1), "同一個 seq 重複觀察不多算")
+    mrtExpect(!w.observe(runId: "A", seq: 1), "同一個 seq 重複觀察不多算")
+    mrtExpect(w.observe(runId: "A", seq: 2), "連續第二份 → 通知")
+    mrtExpect(!w.observe(runId: "A", seq: 2), "同一份不重複通知")
+    mrtExpect(!w.observe(runId: "A", seq: 3), "同一 runId 只通知一次")
+    mrtExpect(!w.observe(runId: "B", seq: 4), "換一場要重新算")
+    mrtExpect(w.observe(runId: "B", seq: 5), "另一場連續兩份 → 通知")
+    mrtExpect(!w.observe(runId: "A", seq: 6), "回到已通知的那一場")
+    mrtExpect(!w.observe(runId: "A", seq: 7), "已通知過的不再通知")
+
+    var broken = AbnormalStopWatch()
+    mrtExpect(!broken.observe(runId: "A", seq: 1), "第一份")
+    mrtExpect(!broken.observe(runId: nil, seq: 2), "中間一份正常")
+    mrtExpect(!broken.observe(runId: "A", seq: 3), "不連續 → 重新算")
+    mrtExpect(broken.observe(runId: "A", seq: 4), "連續第二份")
+
+    var launched = AbnormalStopWatch()
+    launched.markNotified("A")
+    mrtExpect(!launched.observe(runId: "A", seq: 1), "啟動檢查已通知")
+    mrtExpect(!launched.observe(runId: "A", seq: 2), "啟動檢查已通知")
+}
+
+// A4-3：notice 不存在、值不認得、runId 不是這一次、讀不到或 JSON 壞 → nil。
+func testRFPrepNoticeParsing() throws {
+    func parse(_ json: String?) -> String? {
+        let notice = prepNotice(pipelineState: json.map { mrtMSPipeline($0) }, runId: "R1")
+        return notice?.rawValue
+    }
+    mrtEqual(parse(#"{"prep":{"runId":"R1","notice":"no_meeting_audio"}}"#), "no_meeting_audio")
+    mrtEqual(parse(#"{"prep":{"runId":"R1","notice":"no_speech"}}"#), "no_speech")
+    mrtEqual(parse(#"{"prep":{"runId":"R1"}}"#), nil, "沒有 notice")
+    mrtEqual(parse(#"{"prep":{"runId":"R1","notice":"something_else"}}"#), nil, "值不認得")
+    mrtEqual(parse(#"{"prep":{"runId":"R1","notice":1}}"#), nil, "型別不對")
+    mrtEqual(parse(#"{"prep":{"runId":"R0","notice":"no_speech"}}"#), nil, "上一次的 notice")
+    mrtEqual(parse(#"{"stages":{}}"#), nil, "沒有 prep")
+    mrtEqual(parse("{not json"), nil, "JSON 壞")
+    mrtEqual(parse(nil), nil, "讀不到檔")
+}
+
+// A4-1、A4-2、A4-3：完成時依 notice 換字；沒有 notice 與現在相同；失敗時不看 notice。
+func testRFPrepNotificationNotices() throws {
+    let noAudio = prepNotification(outcome: PrepOutcome.ok, exitCode: 0, label: mrtMSLabel,
+                                   notice: PrepNotice.noMeetingAudio)
+    mrtEqual(noAudio.title, "前處理完成，但沒有會議聲音")
+    mrtEqual(noAudio.body, "\(mrtMSLabel)：沒有錄到會議聲音，可能找不到音源")
+    let noSpeech = prepNotification(outcome: PrepOutcome.ok, exitCode: 0, label: mrtMSLabel, notice: PrepNotice.noSpeech)
+    mrtEqual(noSpeech.title, "前處理完成")
+    mrtEqual(noSpeech.body, "\(mrtMSLabel)：沒有偵測到人聲")
+    let none: PrepNotice? = nil
+    let plain = prepNotification(outcome: PrepOutcome.ok, exitCode: 0, label: mrtMSLabel, notice: none)
+    mrtEqual(plain.title, "前處理完成")
+    mrtEqual(plain.body, mrtMSLabel)
+
+    let failures: [(PrepOutcome, Int32)] = [(PrepOutcome.failed(["diarize"]), 0), (PrepOutcome.unknown, 0),
+                                            (PrepOutcome.ok, 3)]
+    for (outcome, code) in failures {
+        let before = prepNotification(outcome: outcome, exitCode: code, label: mrtMSLabel)
+        let after = prepNotification(outcome: outcome, exitCode: code, label: mrtMSLabel, notice: PrepNotice.noSpeech)
+        mrtEqual(after.title, "前處理失敗")
+        mrtEqual(after.title, before.title, "失敗時不看 notice")
+        mrtEqual(after.body, before.body, "失敗時不看 notice")
+    }
 }

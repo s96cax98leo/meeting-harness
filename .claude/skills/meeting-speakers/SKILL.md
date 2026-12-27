@@ -16,13 +16,18 @@ bash "$MH/bin/meeting.sh" diarize "<場次目錄>"     # 場次＝底下有 錄�
 
 首次需要：`bash "$MH/bin/setup-diarize.sh"`，並到
 <https://huggingface.co/pyannote/speaker-diarization-community-1> 按一次 Agree（免費）。
-`meeting.sh doctor` 會告訴你環境、裝置與授權狀態。
+`meeting.sh doctor` 會告訴你環境、裝置與授權狀態；模型已完整下載到本機時只顯示「模型已在本機」，不再查線上授權。
 
 產物：`錄音/diarization.json`（講者時間段）、`錄音/transcript.speakers.md`（逐字稿加上講者標籤）。
 語者向量**不再落場次資料夾**：`diarize.sh` 把它寫進 `mktemp` 的暫存檔，聲紋比對完（含失敗）就刪。
 
 舊場次（meeting-speed 之前跑的）可能還留著 `錄音/embeddings.json`：`voiceprint add` 會只讀它建檔；
 建完聲紋、確定不再需要後手動刪掉 `rm "<場次>/錄音/embeddings.json"`（屬生物特徵資料，清掉比較安全；之後要建檔會從音檔重算）。
+
+### 沒有人聲的錄音
+分離成功但沒有偵測到人聲時不算失敗：`diarization.json` 的 `segments` 是空陣列、`numSpeakers` 是 0，不做聲紋比對。
+逐字稿若仍有文字，`transcript.speakers.md` 全部歸 `SPEAKER_?`，檔頭註明「沒有偵測到人聲」：這些文字多半是雜訊誤認，
+**聽過錄音再採信，不要替它們認人**。很小聲的人聲可能被漏掉，所以文字一律保留。
 
 ### 講者數
 由會議型態決定（`錄音/meeting.json`）：一對一／訪談鎖 2 人；內部／客戶 2–8；工作坊 3–12；研討會 1–6。

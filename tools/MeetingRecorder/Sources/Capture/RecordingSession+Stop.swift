@@ -9,6 +9,7 @@ extension RecordingSession {
     func drainWriters() {
         guard !writersDrained else { return }
         writersDrained = true
+        releaseHeldAudio()
         // 排程器的 stop：先 finish prev，再 finish／cancel 目前段。目前段照 R2 的實體檢查在停止點 E 處理：
         // 已失敗 → 記失敗；E 不晚於段起點或沒寫進任何 sample → 捨棄（cancelWriting 會刪掉檔），不當成失敗；否則收尾於 E。
         let e = stopPoint ?? .zero
@@ -24,6 +25,8 @@ extension RecordingSession {
         // 防禦：排程器已不再指向、但還沒收掉的 writer（正常流程不會有）一律在記下的收尾點或 E 處理
         for n in writers.keys.sorted() { closeAtCut(n, at: segEnd[n] ?? e, keepAsPrev: false) }
         writeManifest()
+        // 醒後沒開成新段就停止（recorder-fixes C-4.1.19）：補一筆睡眠紀錄並通知；捨棄時不補
+        if !discarding, let event = sleepLedger.takeAtStop() { recordSleepEvent(event, resumed: false) }
         // 收尾逾時：各 writer 最多 10 秒，逾時視為寫檔失敗（段落保留）
         q.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, !self.closing.isEmpty else { return }
