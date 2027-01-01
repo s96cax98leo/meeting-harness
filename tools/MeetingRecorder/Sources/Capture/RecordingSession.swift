@@ -382,6 +382,11 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 self.requestStop()
                 return
             }
+            // §6 第 161 條：要錄的視窗被關掉（多半是會議結束）→ 一般停止，不是中斷
+            if isCapturedWindowClosed(error, windowID: self.window.windowID) {
+                self.stopForClosedWindow()
+                return
+            }
             self.log.line("✗ 擷取串流中斷：\(error.localizedDescription)")
             self.hadError = true
             self.forced = self.forced ?? (5, "擷取串流中斷，已落盤段落保留：\(error.localizedDescription)")
