@@ -5,7 +5,28 @@ import CoreMedia
 import Foundation
 @preconcurrency import ScreenCaptureKit
 
+/// 串流因為找不到擷取來源（noCaptureSource）而中斷，而且要錄的視窗真的已經不在（meeting-record spec §6 第 161 條）。
+/// 視窗還在時（例如顯示器變動）回 false，照中斷處理。
+func isCapturedWindowClosed(_ error: Error, windowID: CGWindowID) -> Bool {
+    let e = error as NSError
+    guard e.domain == SCStreamErrorDomain, e.code == SCStreamError.Code.noCaptureSource.rawValue else { return false }
+    let found = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]]
+    return found?.isEmpty ?? false      // 查不到清單時不猜，當成中斷
+}
+
 extension RecordingSession {
+    /// 要錄的視窗被關掉：照一般停止收尾（結束碼 0），並立刻通知，因為會議可能還在進行。
+    func stopForClosedWindow() {
+        guard !stopping else { return }
+        log.line("● 要錄的視窗已關閉，照一般停止收尾")
+        let log = self.log      // 送通知會等系統回應，不佔用 q
+        DispatchQueue.global(qos: .utility).async {
+            Notifier.post(title: "會議視窗已關閉，錄音已停止",
+                          body: "錄到的內容正在存檔。會議還在進行的話，請重新開始錄製。", log: log)
+        }
+        requestStop()
+    }
+
     func drainWriters() {
         guard !writersDrained else { return }
         writersDrained = true
